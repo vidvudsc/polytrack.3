@@ -16,9 +16,10 @@ from urllib.parse import quote
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-from .actions import get_action_space
-from .features import flatten_state, progress_score, step_reward, wheel_contact_count
+from .actions import action_label, action_to_controls, get_action_dim, get_action_space, is_continuous_action_space, launch_action
+from .features import flatten_speed_state, flatten_state, progress_score, step_reward, wheel_contact_count
 from .ppo import PPOAgent
+from .vision import DEFAULT_VISION_FEATURE_HEIGHT, DEFAULT_VISION_FEATURE_WIDTH, VisionObservationEncoder
 
 
 def _safe_host(host: str) -> str:
@@ -56,11 +57,18 @@ def _trainer_log(message: str, **fields: Any) -> None:
 @dataclass
 class PendingTransition:
     observation: list[float]
-    action: int
+    action: Any
     log_prob: float
     value: float
     reward: float
     done: bool
+
+
+@dataclass
+class PendingVisionRequest:
+    session: "WorkerSession"
+    observation: Dict[str, Any] | None
+    future: asyncio.Future
 
 
 @dataclass
@@ -71,7 +79,7 @@ class WorkerSession:
     sensor_config: Dict[str, Any] = field(default_factory=dict)
     previous_state: Dict[str, Any] | None = None
     previous_observation: list[float] | None = None
-    previous_action: int | None = None
+    previous_action: Any | None = None
     previous_log_prob: float | None = None
     previous_value: float | None = None
     current_state: Dict[str, Any] | None = None
@@ -96,6 +104,8 @@ class WorkerSession:
     wall_fps: float = 0.0
     wall_decision_rate: float = 0.0
     sim_decision_rate: float = 0.0
+    control_latency_ms: float = 0.0
+    vision_feature_history: deque[list[float]] = field(default_factory=deque)
     episode_started_at: float = field(default_factory=monotonic)
     parent_worker_id: str | None = None
     local_env_workers: Dict[str, str] = field(default_factory=dict)
@@ -106,7 +116,7 @@ class TrainingCoordinator:
         self.args = args
         self.sessions: Dict[str, WorkerSession] = {}
         self.dashboard_clients: set[Any] = set()
-        self.action_space_name = "bucket9"
+        self.action_space_name = "continuous3"
         self.action_space = get_action_space(self.action_space_name)
         self.agent: PPOAgent | None = None
         self.config: Dict[str, Any] = {}
@@ -117,7 +127,7 @@ class TrainingCoordinator:
         self.completed_episodes = 0
         self.finished_runs = 0
         self.updates = 0
-        self.last_update_stats = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0}
+        self.last_update_stats = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0, "kl": 0.0}
         self.checkpoint_path = Path(args.checkpoint_dir) / "latest.pt"
         self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         self.best_episode_return = float("-inf")
@@ -134,12 +144,33 @@ class TrainingCoordinator:
         self.dashboard_url = build_dashboard_url(args)
         self.current_launch_key: str | None = None
         self.force_fresh_agent_build = False
+        self.pending_vision_requests: list[PendingVisionRequest] = []
+        self.vision_batch_task: asyncio.Task | None = None
+        self.vision_encoder = VisionObservationEncoder(
+            backend=getattr(args, "vision_backend", "auto"),
+            model_name=getattr(args, "vision_model", "facebook/dinov2-small"),
+            device=getattr(args, "vision_device", None) or args.device,
+            pool=getattr(args, "vision_pool", "cls"),
+        )
 
     def _normalized_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         trajectory_reference = config.get("trajectoryReference") if isinstance(config.get("trajectoryReference"), dict) else None
         progress_mode = "trajectory" if config.get("progressMode") == "trajectory" and trajectory_reference is not None else "checkpoint"
+        observation_mode = config.get("observationMode", "state")
+        if observation_mode not in {"state", "vision", "hybrid"}:
+            observation_mode = "state"
+        worker_count = max(int(config.get("workerCount", 1) or 1), 1)
+        policy_head = config.get("policyHead", "transformer")
+        if policy_head not in {"mlp", "gru", "transformer"}:
+            policy_head = "transformer"
         return {
-            "actionSpace": config.get("actionSpace", "bucket9"),
+            "actionSpace": config.get("actionSpace", "continuous3"),
+            "observationMode": observation_mode,
+            "policyHead": policy_head,
+            "visionFeatureWidth": max(min(int(config.get("visionFeatureWidth", DEFAULT_VISION_FEATURE_WIDTH) or DEFAULT_VISION_FEATURE_WIDTH), 512), 112),
+            "visionFeatureHeight": max(min(int(config.get("visionFeatureHeight", DEFAULT_VISION_FEATURE_HEIGHT) or DEFAULT_VISION_FEATURE_HEIGHT), 512), 112),
+            "visionTokenGridX": max(min(int(config.get("visionTokenGridX", 6) or 6), 12), 1),
+            "visionTokenGridY": max(min(int(config.get("visionTokenGridY", 3) or 3), 8), 1),
             "trackName": config.get("trackName", "Track"),
             "trackId": config.get("trackId"),
             "launchKey": config.get("launchKey"),
@@ -147,9 +178,11 @@ class TrainingCoordinator:
             "episodeTimeoutSeconds": float(config.get("episodeTimeoutSeconds", 30.0)),
             "stallTimeoutSeconds": max(float(config.get("stallTimeoutSeconds", 6.0)), 0.0),
             "startTimeoutSeconds": float(config.get("startTimeoutSeconds", 2.5)),
+            "launchAssist": bool(config.get("launchAssist", True)),
             "manualFallback": bool(config.get("manualFallback", False)),
             "offTrackStepPenalty": bool(config.get("offTrackStepPenalty", True)),
-            "workerCount": max(int(config.get("workerCount", 1) or 1), 1),
+            "visionMemoryFrames": max(min(int(config.get("visionMemoryFrames", 4) or 4), 8), 1),
+            "workerCount": worker_count,
             "timeScale": max(float(config.get("timeScale", 1.0) or 1.0), _min_time_scale()),
             "dashboardFocus": config.get("dashboardFocus", "best") if config.get("dashboardFocus") in {"all", "best"} else "best",
             "checkpointMode": config.get("checkpointMode", "fresh") if config.get("checkpointMode") in {"fresh", "resume"} else "fresh",
@@ -162,7 +195,7 @@ class TrainingCoordinator:
         self.completed_episodes = 0
         self.finished_runs = 0
         self.updates = 0
-        self.last_update_stats = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0}
+        self.last_update_stats = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0, "kl": 0.0}
         self.best_episode_return = float("-inf")
         self.episode_returns.clear()
         self.best_return_history.clear()
@@ -200,11 +233,158 @@ class TrainingCoordinator:
             active_session.previous_action = None
             active_session.previous_log_prob = None
             active_session.previous_value = None
+            active_session.vision_feature_history.clear()
 
-    def _build_agent(self, observation_size: int) -> None:
+    def _vision_memory_frames(self, session: WorkerSession) -> int:
+        return max(min(int(session.config.get("visionMemoryFrames", 4) or 4), 8), 1)
+
+    def _vision_features(self, session: WorkerSession, vision_observation: Dict[str, Any] | None) -> list[float]:
+        feature_mode = "tokens" if self._uses_transformer_tokens(session.config) else "summary"
+        return self.vision_encoder.encode(
+            vision_observation,
+            width=int(session.config.get("visionFeatureWidth", DEFAULT_VISION_FEATURE_WIDTH)),
+            height=int(session.config.get("visionFeatureHeight", DEFAULT_VISION_FEATURE_HEIGHT)),
+            feature_mode=feature_mode,
+            token_grid=self._vision_token_grid(session.config),
+        )
+
+    async def _vision_features_async(self, session: WorkerSession, vision_observation: Dict[str, Any] | None) -> list[float]:
+        mode = session.config.get("observationMode", "state")
+        if mode not in {"vision", "hybrid"}:
+            return []
+        if self.args.vision_batch_delay_ms <= 0:
+            return self._vision_features(session, vision_observation)
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future = loop.create_future()
+        self.pending_vision_requests.append(PendingVisionRequest(session, vision_observation, future))
+        if self.vision_batch_task is None or self.vision_batch_task.done():
+            self.vision_batch_task = asyncio.create_task(self._flush_vision_batch_soon())
+        return await future
+
+    async def _flush_vision_batch_soon(self) -> None:
+        await asyncio.sleep(max(float(self.args.vision_batch_delay_ms), 0.0) / 1000.0)
+        requests = self.pending_vision_requests
+        self.pending_vision_requests = []
+        if not requests:
+            return
+        groups: Dict[tuple[int, int, str, int, int], list[PendingVisionRequest]] = {}
+        for request in requests:
+            width = int(request.session.config.get("visionFeatureWidth", DEFAULT_VISION_FEATURE_WIDTH))
+            height = int(request.session.config.get("visionFeatureHeight", DEFAULT_VISION_FEATURE_HEIGHT))
+            feature_mode = "tokens" if self._uses_transformer_tokens(request.session.config) else "summary"
+            token_grid = self._vision_token_grid(request.session.config)
+            groups.setdefault((width, height, feature_mode, token_grid[0], token_grid[1]), []).append(request)
+        for (width, height, feature_mode, token_grid_x, token_grid_y), group in groups.items():
+            try:
+                features_list = self.vision_encoder.encode_many(
+                    [request.observation for request in group],
+                    width=width,
+                    height=height,
+                    feature_mode=feature_mode,
+                    token_grid=(token_grid_x, token_grid_y),
+                )
+                for request, features in zip(group, features_list):
+                    if not request.future.done():
+                        request.future.set_result(features)
+            except Exception as error:
+                for request in group:
+                    if not request.future.done():
+                        request.future.set_exception(error)
+
+    def _stack_vision_memory(self, session: WorkerSession, features: list[float]) -> list[float]:
+        if self.vision_encoder.active_backend == "raw":
+            session.vision_feature_history.clear()
+            return features
+        memory_frames = self._vision_memory_frames(session)
+        session.vision_feature_history.append(list(features))
+        while len(session.vision_feature_history) > memory_frames:
+            session.vision_feature_history.popleft()
+        frames = list(session.vision_feature_history)
+        if not frames:
+            frames = [list(features)]
+        while len(frames) < memory_frames:
+            frames.insert(0, list(frames[0]))
+        stacked: list[float] = []
+        for frame_features in frames[-memory_frames:]:
+            stacked.extend(frame_features)
+        return stacked
+
+    def _policy_observation(self, session: WorkerSession, state: Dict[str, Any], vision_observation: Dict[str, Any] | None = None) -> list[float]:
+        mode = session.config.get("observationMode", "state")
+        if mode == "vision":
+            return self._stack_vision_memory(session, self._vision_features(session, vision_observation))
+        if mode == "hybrid":
+            return self._stack_vision_memory(session, self._vision_features(session, vision_observation)) + flatten_speed_state(state)
+        return flatten_state(state)
+
+    async def _policy_observation_async(
+        self,
+        session: WorkerSession,
+        state: Dict[str, Any],
+        vision_observation: Dict[str, Any] | None = None,
+    ) -> list[float]:
+        mode = session.config.get("observationMode", "state")
+        if mode == "vision":
+            return self._stack_vision_memory(session, await self._vision_features_async(session, vision_observation))
+        if mode == "hybrid":
+            return self._stack_vision_memory(session, await self._vision_features_async(session, vision_observation)) + flatten_speed_state(state)
+        return flatten_state(state)
+
+    def _uses_transformer_tokens(self, config: Dict[str, Any]) -> bool:
+        return (
+            config.get("policyHead", "transformer") == "transformer"
+            and config.get("observationMode", "state") in {"vision", "hybrid"}
+            and self.vision_encoder.active_backend != "raw"
+        )
+
+    def _vision_token_grid(self, config: Dict[str, Any]) -> tuple[int, int]:
+        return (
+            max(min(int(config.get("visionTokenGridX", 6) or 6), 12), 1),
+            max(min(int(config.get("visionTokenGridY", 3) or 3), 8), 1),
+        )
+
+    def _agent_architecture(self, config: Dict[str, Any], observation_size: int) -> Dict[str, Any]:
+        mode = config.get("observationMode", "state")
+        memory_frames = max(min(int(config.get("visionMemoryFrames", 4) or 4), 8), 1)
+        extra_obs_dim = 1 if mode == "hybrid" else 0
+        sequence_dim = observation_size - extra_obs_dim
+        policy_head = config.get("policyHead", "transformer")
+        token_grid_x, token_grid_y = self._vision_token_grid(config)
+        tokens_per_frame = token_grid_x * token_grid_y
+        transformer = (
+            policy_head == "transformer"
+            and mode in {"vision", "hybrid"}
+            and self.vision_encoder.active_backend != "raw"
+            and memory_frames > 0
+            and tokens_per_frame > 0
+            and sequence_dim > 0
+            and sequence_dim % (memory_frames * tokens_per_frame) == 0
+        )
+        recurrent = (
+            not transformer
+            and policy_head == "gru"
+            and mode in {"vision", "hybrid"}
+            and self.vision_encoder.active_backend != "raw"
+            and memory_frames > 1
+            and sequence_dim > 0
+            and sequence_dim % memory_frames == 0
+        )
+        return {
+            "head_type": "transformer" if transformer else "gru" if recurrent else "mlp",
+            "recurrent": recurrent,
+            "sequence_frames": memory_frames if recurrent or transformer else 1,
+            "sequence_feature_dim": sequence_dim // memory_frames if recurrent else 0,
+            "tokens_per_frame": tokens_per_frame if transformer else 1,
+            "token_feature_dim": sequence_dim // (memory_frames * tokens_per_frame) if transformer else 0,
+            "extra_obs_dim": extra_obs_dim if recurrent or transformer else 0,
+        }
+
+    def _build_agent(self, observation_size: int, config: Dict[str, Any] | None = None) -> None:
+        architecture = self._agent_architecture(config or self.config, observation_size)
         self.agent = PPOAgent(
             obs_dim=observation_size,
-            act_dim=len(self.action_space),
+            act_dim=get_action_dim(self.action_space_name),
+            action_type="continuous" if is_continuous_action_space(self.action_space_name) else "discrete",
             hidden_size=self.args.hidden_size,
             learning_rate=self.args.learning_rate,
             gamma=self.args.gamma,
@@ -212,6 +392,16 @@ class TrainingCoordinator:
             clip_ratio=self.args.clip_ratio,
             train_epochs=self.args.train_epochs,
             batch_size=self.args.batch_size,
+            value_coef=self.args.value_coef,
+            entropy_coef=self.args.entropy_coef,
+            target_kl=self.args.target_kl,
+            head_type=architecture["head_type"],
+            recurrent=architecture["recurrent"],
+            sequence_frames=architecture["sequence_frames"],
+            sequence_feature_dim=architecture["sequence_feature_dim"],
+            tokens_per_frame=architecture["tokens_per_frame"],
+            token_feature_dim=architecture["token_feature_dim"],
+            extra_obs_dim=architecture["extra_obs_dim"],
             device=self.args.device,
         )
         if self.force_fresh_agent_build and self.checkpoint_path.exists():
@@ -234,6 +424,8 @@ class TrainingCoordinator:
             session.wall_decision_rate = max(float(runtime["wallDecisionRate"]), 0.0)
         if isinstance(runtime.get("simDecisionRate"), (int, float)):
             session.sim_decision_rate = max(float(runtime["simDecisionRate"]), 0.0)
+        if isinstance(runtime.get("controlLatencyMs"), (int, float)):
+            session.control_latency_ms = max(float(runtime["controlLatencyMs"]), 0.0)
 
     def _is_stale_launch(self, session: WorkerSession) -> bool:
         session_launch = session.config.get("launchKey")
@@ -281,18 +473,23 @@ class TrainingCoordinator:
             self.action_space = get_action_space(self.action_space_name)
             self.config = dict(config)
             self.track = dict(track)
-            self._build_agent(observation_size)
+            self._build_agent(observation_size, config)
             return
 
         active_other_workers = sum(1 for session in self._current_sessions() if session.config) > 1
-        if self.agent.obs_dim != observation_size or self.action_space_name != config["actionSpace"]:
+        architecture = self._agent_architecture(config, observation_size)
+        if (
+            self.agent.obs_dim != observation_size
+            or self.action_space_name != config["actionSpace"]
+            or getattr(self.agent, "head_type", "mlp") != architecture["head_type"]
+        ):
             if active_other_workers:
-                raise ValueError("All workers must share the same sensors and action space")
+                raise ValueError("All workers must share the same sensors, policy head, and action space")
             self.action_space_name = config["actionSpace"]
             self.action_space = get_action_space(self.action_space_name)
             self.config = dict(config)
             self.track = dict(track)
-            self._build_agent(observation_size)
+            self._build_agent(observation_size, config)
 
         active_track_id = self.track.get("trackId") or self.config.get("trackId")
         incoming_track_id = track.get("trackId") or config.get("trackId")
@@ -367,6 +564,7 @@ class TrainingCoordinator:
         session.previous_log_prob = None
         session.previous_value = None
         session.current_action_label = "idle"
+        session.vision_feature_history.clear()
         session.last_reset_reason = reason
         session.episode_started_at = monotonic()
 
@@ -439,6 +637,9 @@ class TrainingCoordinator:
             "trackName": self.config.get("trackName", "Track"),
             "trackId": self.track.get("trackId") or self.config.get("trackId"),
             "actionSpace": self.action_space_name,
+            "observationMode": self.config.get("observationMode", "state"),
+            "visionBackend": self.vision_encoder.active_backend,
+            "policyHead": getattr(self.agent, "head_type", "mlp") if self.agent is not None else "mlp",
             "connectedWorkers": len(cluster_sessions),
             "targetWorkers": self.config.get("workerCount", len(cluster_sessions) or 1),
             "totalCheckpoints": total_checkpoints,
@@ -484,6 +685,7 @@ class TrainingCoordinator:
             "wallFps": session.wall_fps,
             "wallDecisionRate": session.wall_decision_rate,
             "simDecisionRate": session.sim_decision_rate,
+            "controlLatencyMs": session.control_latency_ms,
         }
 
     def _status_payload(self, session: WorkerSession) -> Dict[str, Any]:
@@ -524,20 +726,14 @@ class TrainingCoordinator:
         )
         return {"type": "dashboard_status", "status": cluster}
 
-    def _launch_action_index(self) -> int:
-        for index, action in enumerate(self.action_space):
-            if action.get("label") == "throttle":
-                return index
-        return 0
-
-    def _select_action(self, state: Dict[str, Any], observation: list[float]) -> tuple[int, float, float]:
+    def _select_action(self, session: WorkerSession, state: Dict[str, Any], observation: list[float]) -> tuple[Any, float, float]:
         if self.agent is None:
             raise RuntimeError("Trainer received action selection before agent initialization")
 
-        if not bool(state.get("started")) and float(state.get("speedKmh", 0.0)) < 5.0:
-            action_index = self._launch_action_index()
-            log_prob, value = self.agent.action_log_prob_and_value(observation, action_index)
-            return action_index, log_prob, value
+        if bool(session.config.get("launchAssist", True)) and not bool(state.get("started")) and float(state.get("speedKmh", 0.0)) < 5.0:
+            action = launch_action(self.action_space_name)
+            log_prob, value = self.agent.action_log_prob_and_value(observation, action)
+            return action, log_prob, value
 
         return self.agent.select_action(observation)
 
@@ -558,7 +754,14 @@ class TrainingCoordinator:
             next_advantage = advantage
 
         for transition, return_value, advantage in reversed(computed):
-            self.agent.buffer.add(transition.observation, transition.action, transition.log_prob, return_value, advantage)
+            self.agent.buffer.add(
+                transition.observation,
+                transition.action,
+                transition.log_prob,
+                return_value,
+                advantage,
+                transition.value,
+            )
 
         session.pending_rollout.clear()
 
@@ -635,7 +838,10 @@ class TrainingCoordinator:
         session.requested_time_scale = session.config.get("timeScale", 1.0)
         session.applied_time_scale = session.config.get("timeScale", 1.0)
         self._maybe_reset_for_new_launch(session)
-        observation = flatten_state(payload.get("state", {}))
+        session.vision_feature_history.clear()
+        state = payload.get("state", {}) if isinstance(payload.get("state"), dict) else {}
+        vision_observation = payload.get("visionObservation") if isinstance(payload.get("visionObservation"), dict) else None
+        observation = await self._policy_observation_async(session, state, vision_observation)
         self._assert_compatible_run(session.config, session.track, len(observation))
         self.config = dict(session.config)
         self.track = dict(session.track)
@@ -649,6 +855,8 @@ class TrainingCoordinator:
             worker_count=session.config.get("workerCount"),
             checkpoint_mode=session.config.get("checkpointMode"),
             progress_mode=session.config.get("progressMode"),
+            vision_backend=self.vision_encoder.active_backend if session.config.get("observationMode") in {"vision", "hybrid"} else None,
+            vision_fallback=self.vision_encoder.fallback_reason,
             session_id=payload.get("sessionId"),
         )
         await self.broadcast_dashboard(force=True)
@@ -662,7 +870,13 @@ class TrainingCoordinator:
             "rolloutSteps": self.args.rollout_steps,
         }
 
-    def _advance_worker_state(self, session: WorkerSession, state: Dict[str, Any], runtime: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    async def _advance_worker_state(
+        self,
+        session: WorkerSession,
+        state: Dict[str, Any],
+        runtime: Dict[str, Any] | None = None,
+        vision_observation: Dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
         if self.agent is None:
             raise RuntimeError("Trainer received state before hello")
         if self._is_stale_launch(session):
@@ -677,7 +891,7 @@ class TrainingCoordinator:
         if isinstance(runtime, dict):
             self._update_runtime_metrics(session, {"runtime": runtime})
 
-        observation = flatten_state(state)
+        observation = await self._policy_observation_async(session, state, vision_observation)
         session.current_state = state
         session.current_observation = observation
         session.current_time_seconds = float(state.get("timeSeconds", 0.0))
@@ -689,6 +903,9 @@ class TrainingCoordinator:
                 session.pending_reset = False
                 session.best_progress = float("-inf")
                 session.last_progress_time = 0.0
+                session.vision_feature_history.clear()
+                observation = await self._policy_observation_async(session, state, vision_observation)
+                session.current_observation = observation
                 session.episode_started_at = monotonic()
             else:
                 return {
@@ -746,17 +963,17 @@ class TrainingCoordinator:
                 "status": self._status_payload(session),
             }
 
-        action_index, log_prob, value = self._select_action(state, observation)
-        session.current_action_label = str(self.action_space[action_index]["label"])
+        action, log_prob, value = self._select_action(session, state, observation)
+        session.current_action_label = action_label(self.action_space_name, action)
         session.previous_state = state
         session.previous_observation = observation
-        session.previous_action = action_index
+        session.previous_action = action
         session.previous_log_prob = log_prob
         session.previous_value = value
 
         return {
             "type": "control",
-            "controls": self.action_space[action_index]["controls"],
+            "controls": action_to_controls(self.action_space_name, action),
             "reset": False,
             "status": self._status_payload(session),
         }
@@ -764,12 +981,13 @@ class TrainingCoordinator:
     async def on_worker_state(self, session: WorkerSession, payload: Dict[str, Any]) -> Dict[str, Any]:
         runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else None
         state = payload.get("state", {}) if isinstance(payload.get("state"), dict) else {}
-        result = self._advance_worker_state(session, state, runtime)
+        vision_observation = payload.get("visionObservation") if isinstance(payload.get("visionObservation"), dict) else None
+        result = await self._advance_worker_state(session, state, runtime, vision_observation)
 
         extra_controls: list[Dict[str, Any]] = []
         active_env_keys: set[str] = set()
         extra_states = payload.get("extraStates")
-        if isinstance(extra_states, list):
+        if session.config.get("observationMode") not in {"vision", "hybrid"} and isinstance(extra_states, list):
             for entry in extra_states:
                 if not isinstance(entry, dict):
                     continue
@@ -779,7 +997,7 @@ class TrainingCoordinator:
                     continue
                 active_env_keys.add(env_key)
                 child_session = self._ensure_local_env_session(session, env_key)
-                child_result = self._advance_worker_state(child_session, env_state, runtime)
+                child_result = await self._advance_worker_state(child_session, env_state, runtime)
                 child_result["workerId"] = child_session.worker_id
                 child_result["envKey"] = env_key
                 extra_controls.append(child_result)
@@ -805,6 +1023,26 @@ class TrainingCoordinator:
         await self.broadcast_dashboard(force=force_dashboard)
         result["extraControls"] = extra_controls
         return result
+
+    async def on_vision_debug(self, session: WorkerSession, payload: Dict[str, Any]) -> Dict[str, Any]:
+        request_id = payload.get("requestId")
+        observation = payload.get("visionObservation") if isinstance(payload.get("visionObservation"), dict) else None
+        try:
+            visualization = self.vision_encoder.dino_attention_overlay(observation)
+            return {
+                "type": "vision_debug",
+                "requestId": request_id,
+                "mode": "attention",
+                "visualization": visualization,
+            }
+        except Exception as error:
+            _trainer_log("vision_debug_error", worker_id=session.worker_id, error=str(error))
+            return {
+                "type": "vision_debug",
+                "requestId": request_id,
+                "mode": "attention",
+                "error": str(error),
+            }
 
 
 class DashboardRequestHandler(SimpleHTTPRequestHandler):
@@ -856,6 +1094,11 @@ async def connection_handler(websocket: Any, coordinator: TrainingCoordinator) -
                 except ValueError as error:
                     _trainer_log("worker_state_error", worker_id=session.worker_id, error=str(error))
                     await websocket.send(json.dumps({"type": "error", "message": str(error)}))
+            elif message_type == "vision_debug":
+                if session is None:
+                    await websocket.send(json.dumps({"type": "vision_debug", "requestId": payload.get("requestId"), "error": "Vision debug received before hello"}))
+                    continue
+                await websocket.send(json.dumps(await coordinator.on_vision_debug(session, payload)))
             elif message_type == "event":
                 event_name = payload.get("event")
                 if event_name == "browser_debug":
@@ -904,15 +1147,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--history-size", type=int, default=240)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--learning-rate", type=float, default=3e-4)
-    parser.add_argument("--hidden-size", type=int, default=128)
+    parser.add_argument("--hidden-size", type=int, default=256)
     parser.add_argument("--gamma", type=float, default=0.99)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--clip-ratio", type=float, default=0.2)
     parser.add_argument("--train-epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=256)
+    parser.add_argument("--value-coef", type=float, default=0.5)
+    parser.add_argument("--entropy-coef", type=float, default=0.01)
+    parser.add_argument("--target-kl", type=float, default=0.03)
     parser.add_argument("--rollout-steps", type=int, default=1024)
     parser.add_argument("--save-every", type=int, default=5)
     parser.add_argument("--checkpoint-dir", default="training/checkpoints")
+    parser.add_argument("--vision-backend", choices=["auto", "dino", "raw"], default="auto")
+    parser.add_argument("--vision-model", default="facebook/dinov2-small")
+    parser.add_argument("--vision-device", default=None)
+    parser.add_argument("--vision-pool", choices=["cls", "mean"], default="cls")
+    parser.add_argument("--vision-batch-delay-ms", type=float, default=4.0)
     return parser
 
 

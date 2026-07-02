@@ -23,6 +23,7 @@ const entropyChart = document.getElementById("entropyChart");
 const summaryFields = [
 	["Track", status => status.trackName || "Track"],
 	["Workers", status => `${status.connectedWorkers}/${status.targetWorkers}`],
+	["Policy", status => `${status.policyHead || "mlp"} | ${status.visionBackend || "state"}`],
 	["Laps", status => `${status.finishedRuns || 0}`],
 	["Best Lap", status => Number.isFinite(status.bestLapTime) ? `${Number(status.bestLapTime).toFixed(2)} s` : "-"],
 	["Best CP", status => {
@@ -173,7 +174,8 @@ function renderWorkers(status) {
 
 		[
 			["Action", worker.action],
-			["Checkpoint", `${worker.checkpointIndex}/${worker.totalCheckpoints}`],
+			["Current CP", `${worker.checkpointIndex}/${worker.totalCheckpoints}`],
+			["Best CP", `${Math.max(Number(status.bestCheckpoint || 0), 0)}/${Math.max(Number(status.totalCheckpoints || worker.totalCheckpoints || 0), 0)}`],
 			["Episode Return", Number(worker.episodeReturn || 0).toFixed(2)],
 			["Best Return", Number(worker.bestReturn || 0).toFixed(2)],
 			["Run Time", `${Number(worker.timeSeconds || 0).toFixed(1)} s`],

@@ -1,28 +1,82 @@
 const vidvudsTrainingDefaults = Object.freeze({
 	serverUrl: "ws://127.0.0.1:8765",
-	actionSpace: "bucket9",
-	decisionHz: 20,
+	actionSpace: "continuous3",
+	observationMode: "vision",
+	visionFeatureWidth: 336,
+	visionFeatureHeight: 196,
+	visionPreviewWidth: 336,
+	visionPreviewHeight: 196,
+	visionPreviewQuality: 0.72,
+	visionCaptureHz: 10,
+	visionMemoryFrames: 4,
+	visionTokenGridX: 6,
+	visionTokenGridY: 3,
+	visionFitMode: "cover",
+	visionCropX: 0.5,
+	visionCropY: 0.6,
+	decisionHz: 10,
 	sensorPreset: "track1",
 	sensorLength: 60,
 	sensorOriginHeight: 0.35,
 	episodeTimeoutSeconds: 30,
 	stallTimeoutSeconds: 6,
+	launchAssist: true,
 	manualFallback: false,
 	offTrackStepPenalty: true,
 	progressMode: "checkpoint",
 	workerCount: 4,
-	timeScale: 3,
+	timeScale: 1,
 	dashboardFocus: "best",
 	checkpointMode: "fresh",
+	policyHead: "transformer",
 	trajectoryReference: null
 });
 
 const vidvudsTrainingActionSpaces = Object.freeze({
+	continuous3: {
+		label: "Continuous"
+	},
 	bucket7: {
 		label: "7 buckets"
 	},
 	bucket9: {
 		label: "9 buckets"
+	}
+});
+
+const vidvudsTrainingObservationModes = Object.freeze({
+	vision: {
+		label: "Vision"
+	},
+	state: {
+		label: "State"
+	},
+	hybrid: {
+		label: "Vision + speed"
+	}
+});
+
+const vidvudsTrainingPolicyHeads = Object.freeze({
+	transformer: {
+		label: "Transformer"
+	},
+	gru: {
+		label: "GRU"
+	},
+	mlp: {
+		label: "MLP"
+	}
+});
+
+const vidvudsTrainingVisionFitModes = Object.freeze({
+	cover: {
+		label: "Crop"
+	},
+	contain: {
+		label: "Pad"
+	},
+	stretch: {
+		label: "Stretch"
 	}
 });
 
@@ -69,6 +123,7 @@ const vidvudsTrainingProgressModes = Object.freeze({
 });
 
 const vidvudsTrainingStoragePrefix = "vidvudsTrainingLaunch:";
+const vidvudsEmbeddedWorkerWarmupMs = 4500;
 const vidvudsTrainingActiveLaunchKey = `${vidvudsTrainingStoragePrefix}active`;
 const vidvudsTrainingDebugQueueKey = `${vidvudsTrainingStoragePrefix}debugQueue`;
 const vidvudsTrainingActiveLaunchTtlMs = 12e4;
@@ -364,6 +419,9 @@ function vidvudsNormalizeTrajectoryReference(reference) {
 function vidvudsNormalizeTrainingConfig(config = {}) {
 	config = null != config && "object" == typeof config ? config : {};
 	const actionSpace = config.actionSpace in vidvudsTrainingActionSpaces ? config.actionSpace : vidvudsTrainingDefaults.actionSpace;
+	const observationMode = config.observationMode in vidvudsTrainingObservationModes ? config.observationMode : vidvudsTrainingDefaults.observationMode;
+	const policyHead = config.policyHead in vidvudsTrainingPolicyHeads ? config.policyHead : vidvudsTrainingDefaults.policyHead;
+	const visionFitMode = config.visionFitMode in vidvudsTrainingVisionFitModes ? config.visionFitMode : vidvudsTrainingDefaults.visionFitMode;
 	const sensorPreset = config.sensorPreset in vidvudsTrainingSensorPresets ? config.sensorPreset : vidvudsTrainingDefaults.sensorPreset;
 	const checkpointMode = config.checkpointMode in vidvudsTrainingCheckpointModes ? config.checkpointMode : vidvudsTrainingDefaults.checkpointMode;
 	const progressMode = config.progressMode in vidvudsTrainingProgressModes ? config.progressMode : vidvudsTrainingDefaults.progressMode;
@@ -372,19 +430,35 @@ function vidvudsNormalizeTrainingConfig(config = {}) {
 	const decisionHz = vidvudsClamp(Number.isFinite(config.decisionHz) ? config.decisionHz : vidvudsTrainingDefaults.decisionHz, 5, 100);
 	const minimumTimeScale = vidvudsMinimumTimeScale(decisionHz);
 	const trajectoryReference = "trajectory" === progressMode ? vidvudsNormalizeTrajectoryReference(config.trajectoryReference) : null;
+	const workerCount = vidvudsClamp(Number.isFinite(config.workerCount) ? config.workerCount : vidvudsTrainingDefaults.workerCount, 1, 48);
 	return {
 		serverUrl,
 		actionSpace,
+		observationMode,
+		visionFeatureWidth: Math.round(vidvudsClamp(Number.isFinite(config.visionFeatureWidth) ? config.visionFeatureWidth : vidvudsTrainingDefaults.visionFeatureWidth, 112, 512)),
+		visionFeatureHeight: Math.round(vidvudsClamp(Number.isFinite(config.visionFeatureHeight) ? config.visionFeatureHeight : vidvudsTrainingDefaults.visionFeatureHeight, 112, 512)),
+		visionPreviewWidth: Math.round(vidvudsClamp(Number.isFinite(config.visionPreviewWidth) ? config.visionPreviewWidth : vidvudsTrainingDefaults.visionPreviewWidth, 64, 512)),
+		visionPreviewHeight: Math.round(vidvudsClamp(Number.isFinite(config.visionPreviewHeight) ? config.visionPreviewHeight : vidvudsTrainingDefaults.visionPreviewHeight, 48, 512)),
+		visionPreviewQuality: vidvudsClamp(Number.isFinite(config.visionPreviewQuality) ? config.visionPreviewQuality : vidvudsTrainingDefaults.visionPreviewQuality, 0.35, 0.92),
+		visionCaptureHz: vidvudsClamp(Number.isFinite(config.visionCaptureHz) ? config.visionCaptureHz : Math.min(decisionHz, vidvudsTrainingDefaults.visionCaptureHz), 2, 30),
+		visionMemoryFrames: Math.round(vidvudsClamp(Number.isFinite(config.visionMemoryFrames) ? config.visionMemoryFrames : vidvudsTrainingDefaults.visionMemoryFrames, 1, 8)),
+		visionTokenGridX: Math.round(vidvudsClamp(Number.isFinite(config.visionTokenGridX) ? config.visionTokenGridX : vidvudsTrainingDefaults.visionTokenGridX, 1, 12)),
+		visionTokenGridY: Math.round(vidvudsClamp(Number.isFinite(config.visionTokenGridY) ? config.visionTokenGridY : vidvudsTrainingDefaults.visionTokenGridY, 1, 8)),
+		visionFitMode,
+		visionCropX: vidvudsClamp(Number.isFinite(config.visionCropX) ? config.visionCropX : vidvudsTrainingDefaults.visionCropX, 0, 1),
+		visionCropY: vidvudsClamp(Number.isFinite(config.visionCropY) ? config.visionCropY : vidvudsTrainingDefaults.visionCropY, 0, 1),
 		decisionHz,
 		sensorPreset,
 			sensorLength: vidvudsClamp(Number.isFinite(config.sensorLength) ? config.sensorLength : vidvudsTrainingDefaults.sensorLength, 20, 160),
 			sensorOriginHeight: vidvudsClamp(Number.isFinite(config.sensorOriginHeight) ? config.sensorOriginHeight : vidvudsTrainingDefaults.sensorOriginHeight, 0.05, 1.2),
 			episodeTimeoutSeconds: vidvudsClamp(Number.isFinite(config.episodeTimeoutSeconds) ? config.episodeTimeoutSeconds : vidvudsTrainingDefaults.episodeTimeoutSeconds, 10, 180),
 			stallTimeoutSeconds: vidvudsClamp(Number.isFinite(config.stallTimeoutSeconds) ? config.stallTimeoutSeconds : vidvudsTrainingDefaults.stallTimeoutSeconds, 0, 30),
+			launchAssist: !1 !== config.launchAssist,
 			manualFallback: !0 === config.manualFallback,
 			offTrackStepPenalty: !1 !== config.offTrackStepPenalty,
 			progressMode: null != trajectoryReference ? progressMode : "checkpoint",
-			workerCount: vidvudsClamp(Number.isFinite(config.workerCount) ? config.workerCount : vidvudsTrainingDefaults.workerCount, 1, 48),
+			policyHead,
+			workerCount,
 			timeScale: vidvudsClamp(Number.isFinite(config.timeScale) ? config.timeScale : vidvudsTrainingDefaults.timeScale, minimumTimeScale, 64),
 			dashboardFocus: config.dashboardFocus in vidvudsTrainingDashboardFocusModes ? config.dashboardFocus : vidvudsTrainingDefaults.dashboardFocus,
 			checkpointMode,
@@ -414,13 +488,207 @@ function vidvudsCreateElement(tagName, className = "", textContent = null) {
 }
 
 function vidvudsNormalizeControls(controls = {}) {
+	const analog = !0 === controls.analog;
+	const steer = vidvudsClamp(analog && Number.isFinite(controls.steer) ? Number(controls.steer) : (!0 === controls.right ? 1 : !0 === controls.left ? -1 : 0), -1, 1);
+	const throttle = vidvudsClamp(analog && Number.isFinite(controls.throttle) ? Number(controls.throttle) : (!0 === controls.up ? 1 : 0), 0, 1);
+	const brake = vidvudsClamp(analog && Number.isFinite(controls.brake) ? Number(controls.brake) : (!0 === controls.down ? 1 : 0), 0, 1);
 	return {
-		up: !0 === controls.up,
-		right: !0 === controls.right,
-		down: !0 === controls.down,
-		left: !0 === controls.left
+		analog,
+		up: !0 === controls.up || throttle > .2,
+		right: !0 === controls.right || steer > .2,
+		down: !0 === controls.down || brake > .2,
+		left: !0 === controls.left || steer < -.2,
+		steer,
+		throttle,
+		brake
 	};
 }
+
+const vidvudsVisionCaptureState = {
+	frameCanvas: null,
+	featureCanvas: null,
+	config: null,
+	latestObservation: null,
+	latestCapturedAt: 0,
+	latestConfigKey: ""
+};
+
+function vidvudsScreenCanvas() {
+	const canvas = document.getElementById("screen");
+	if (!(canvas instanceof HTMLCanvasElement) || canvas.width <= 0 || canvas.height <= 0) return null;
+	return canvas;
+}
+
+function vidvudsResizeCanvas(source, target, width, height, settings = {}) {
+	target.width !== width && (target.width = width);
+	target.height !== height && (target.height = height);
+	const context = target.getContext("2d", {
+		willReadFrequently: true
+	});
+	if (null == context) return null;
+	context.imageSmoothingEnabled = true;
+	context.imageSmoothingQuality = "medium";
+	context.clearRect(0, 0, width, height);
+	const fitMode = settings.visionFitMode in vidvudsTrainingVisionFitModes ? settings.visionFitMode : vidvudsTrainingDefaults.visionFitMode;
+	if ("stretch" === fitMode) {
+		context.drawImage(source, 0, 0, source.width, source.height, 0, 0, width, height);
+		return context;
+	}
+	const sourceAspect = source.width / source.height;
+	const targetAspect = width / height;
+	const cropX = vidvudsClamp(Number.isFinite(settings.visionCropX) ? settings.visionCropX : vidvudsTrainingDefaults.visionCropX, 0, 1);
+	const cropY = vidvudsClamp(Number.isFinite(settings.visionCropY) ? settings.visionCropY : vidvudsTrainingDefaults.visionCropY, 0, 1);
+	let sx = 0;
+	let sy = 0;
+	let sw = source.width;
+	let sh = source.height;
+	let dx = 0;
+	let dy = 0;
+	let dw = width;
+	let dh = height;
+	if ("contain" === fitMode) {
+		if (sourceAspect > targetAspect) {
+			dh = width / sourceAspect;
+			dy = .5 * (height - dh);
+		} else {
+			dw = height * sourceAspect;
+			dx = .5 * (width - dw);
+		}
+		context.fillStyle = "rgb(0, 0, 0)";
+		context.fillRect(0, 0, width, height);
+		context.drawImage(source, 0, 0, source.width, source.height, dx, dy, dw, dh);
+		return context;
+	}
+	if (sourceAspect > targetAspect) {
+		sw = source.height * targetAspect;
+		sx = cropX * (source.width - sw);
+	} else {
+		sh = source.width / targetAspect;
+		sy = cropY * (source.height - sh);
+	}
+	context.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
+	return context;
+}
+
+function vidvudsVisionConfigKey(config = {}) {
+	const width = Math.round(vidvudsClamp(Number(config.visionFeatureWidth) || vidvudsTrainingDefaults.visionFeatureWidth, 112, 512));
+	const height = Math.round(vidvudsClamp(Number(config.visionFeatureHeight) || vidvudsTrainingDefaults.visionFeatureHeight, 112, 512));
+	const quality = vidvudsClamp(Number(config.visionPreviewQuality) || vidvudsTrainingDefaults.visionPreviewQuality, 0.35, 0.95).toFixed(3);
+	const fitMode = config.visionFitMode in vidvudsTrainingVisionFitModes ? config.visionFitMode : vidvudsTrainingDefaults.visionFitMode;
+	const cropX = vidvudsClamp(Number.isFinite(config.visionCropX) ? config.visionCropX : vidvudsTrainingDefaults.visionCropX, 0, 1).toFixed(3);
+	const cropY = vidvudsClamp(Number.isFinite(config.visionCropY) ? config.visionCropY : vidvudsTrainingDefaults.visionCropY, 0, 1).toFixed(3);
+	return `${width}x${height}|${quality}|${fitMode}|${cropX}|${cropY}`;
+}
+
+function vidvudsVisionCaptureIntervalMs(config = {}) {
+	const hz = vidvudsClamp(Number(config.visionCaptureHz) || Math.min(Number(config.decisionHz) || vidvudsTrainingDefaults.decisionHz, vidvudsTrainingDefaults.visionCaptureHz), 2, 30);
+	return 1000 / hz;
+}
+
+function vidvudsCachedVisionObservation(config = {}, maxAgeMs = 1000) {
+	const cached = vidvudsVisionCaptureState.latestObservation;
+	if (null == cached || cached.kind !== "rgb_image") return null;
+	const configKey = vidvudsVisionConfigKey(config);
+	if (cached.configKey !== configKey || vidvudsVisionCaptureState.latestConfigKey !== configKey) return null;
+	if (performance.now() - vidvudsVisionCaptureState.latestCapturedAt > maxAgeMs) return null;
+	return cached;
+}
+
+function vidvudsCaptureVisionObservationFromCanvas(config = {}, source = vidvudsScreenCanvas()) {
+	if ("vision" !== config.observationMode && "hybrid" !== config.observationMode) return null;
+	if (null == source) return null;
+	const width = Math.round(vidvudsClamp(Number(config.visionFeatureWidth) || vidvudsTrainingDefaults.visionFeatureWidth, 112, 512));
+	const height = Math.round(vidvudsClamp(Number(config.visionFeatureHeight) || vidvudsTrainingDefaults.visionFeatureHeight, 112, 512));
+	const quality = vidvudsClamp(Number(config.visionPreviewQuality) || vidvudsTrainingDefaults.visionPreviewQuality, 0.35, 0.95);
+	const configKey = vidvudsVisionConfigKey(config);
+	const canvas = vidvudsVisionCaptureState.featureCanvas || (vidvudsVisionCaptureState.featureCanvas = document.createElement("canvas"));
+	if (null == vidvudsResizeCanvas(source, canvas, width, height, config)) return null;
+	try {
+		const dataUrl = canvas.toDataURL("image/jpeg", quality);
+		return {
+			kind: "rgb_image",
+			source: "screen",
+			width,
+			height,
+			channels: "rgb",
+			mimeType: "image/jpeg",
+			configKey,
+			dataUrl,
+			approxBytes: Math.round(.75 * Math.max(0, dataUrl.length - "data:image/jpeg;base64,".length))
+		};
+	} catch (error) {
+		vidvudsDebugLog("vision_capture_failed", {
+			message: error && error.message ? error.message : String(error)
+		});
+		return null;
+	}
+}
+
+function vidvudsCaptureVisionObservation(config = {}) {
+	if ("vision" !== config.observationMode && "hybrid" !== config.observationMode) return null;
+	const cached = vidvudsCachedVisionObservation(config, Math.max(1000, 4 * vidvudsVisionCaptureIntervalMs(config)));
+	if (null != cached) return cached;
+	const observation = vidvudsCaptureVisionObservationFromCanvas(config);
+	if (null == observation) return null;
+	vidvudsVisionCaptureState.latestObservation = observation;
+	vidvudsVisionCaptureState.latestCapturedAt = performance.now();
+	vidvudsVisionCaptureState.latestConfigKey = observation.configKey;
+	return observation;
+}
+
+function vidvudsActiveVisionConfig(options = {}) {
+	const base = vidvudsVisionCaptureState.config || vidvudsNormalizeTrainingConfig(vidvudsTrainingDefaults);
+	return vidvudsNormalizeTrainingConfig({
+		...base,
+		...options,
+		observationMode: "string" == typeof options.observationMode ? options.observationMode : base.observationMode || "vision"
+	});
+}
+
+function vidvudsCaptureVisionFrame(options = {}) {
+	const source = vidvudsScreenCanvas();
+	if (null == source) return null;
+	const config = vidvudsActiveVisionConfig(options);
+	const width = Math.round(vidvudsClamp(Number(options.width) || config.visionFeatureWidth, 32, 1024));
+	const height = Math.round(vidvudsClamp(Number(options.height) || config.visionFeatureHeight, 32, 1024));
+	const quality = vidvudsClamp(Number(options.quality) || config.visionPreviewQuality, 0.25, 0.95);
+	const canvas = vidvudsVisionCaptureState.frameCanvas || (vidvudsVisionCaptureState.frameCanvas = document.createElement("canvas"));
+	if (null == vidvudsResizeCanvas(source, canvas, width, height, config)) return null;
+	try {
+		const dataUrl = canvas.toDataURL("image/jpeg", quality);
+		return {
+			width,
+			height,
+			mimeType: "image/jpeg",
+			configKey: vidvudsVisionConfigKey(config),
+			dataUrl,
+			approxBytes: Math.round(.75 * Math.max(0, dataUrl.length - "data:image/jpeg;base64,".length))
+		};
+	} catch (error) {
+		vidvudsDebugLog("vision_frame_export_failed", {
+			message: error && error.message ? error.message : String(error)
+		});
+		return null;
+	}
+}
+
+window.vidvudsCaptureTrainingVisionFrame = vidvudsCaptureVisionFrame;
+window.vidvudsCaptureTrainingVisionObservation = (options = {}) => vidvudsCaptureVisionObservation(vidvudsActiveVisionConfig(options));
+window.vidvudsAfterMainRender = source => {
+	const config = vidvudsVisionCaptureState.config;
+	if (null == config) return;
+	const now = performance.now();
+	const configKey = vidvudsVisionConfigKey(config);
+	if (
+		vidvudsVisionCaptureState.latestConfigKey === configKey &&
+		now - vidvudsVisionCaptureState.latestCapturedAt < vidvudsVisionCaptureIntervalMs(config)
+	) return;
+	const observation = vidvudsCaptureVisionObservationFromCanvas(config, source);
+	if (null == observation) return;
+	vidvudsVisionCaptureState.latestObservation = observation;
+	vidvudsVisionCaptureState.latestCapturedAt = now;
+	vidvudsVisionCaptureState.latestConfigKey = observation.configKey;
+};
 
 function vidvudsCompactDetector(detector) {
 	if (null == detector || "object" != typeof detector || null == detector.center || "object" != typeof detector.center) return null;
@@ -906,6 +1174,7 @@ function vidvudsBuildWorkerUrl(launchKey, workerIndex) {
 	const url = new URL(window.location.href);
 	url.searchParams.set("vidvudsTrainingLaunch", launchKey);
 	url.searchParams.set("vidvudsTrainingWorker", String(workerIndex));
+	url.searchParams.set("vidvudsTrainingWorkerVersion", "20260702j");
 	return url.toString();
 }
 
@@ -963,6 +1232,7 @@ function vidvudsTryAutoLaunchIntoTrainingMenu() {
 	const launchRequest = vidvudsGetAutoLaunchRequest();
 	if (null == launchRequest || vidvudsTrainingState.autoLaunchTriggered) return;
 	if ("menu" !== vidvudsSafeGetMode()) return;
+	if (vidvudsIsEmbeddedTrainingWorker() && performance.now() < vidvudsEmbeddedWorkerWarmupMs) return;
 	const buttons = Array.from(document.querySelectorAll(".menu button > p"));
 	const trainingLabel = buttons.find((node => "Training" === node.textContent));
 	if (null == trainingLabel || null == trainingLabel.parentElement) return;
@@ -1002,7 +1272,7 @@ class VidvudsTrainingMenuPanel {
 		options.parent.appendChild(this.root);
 		window.addEventListener("keydown", this.handleKeyDown);
 		if (null != this.autoLaunch) {
-			this.scheduleAutoLaunchStart(0);
+			this.scheduleAutoLaunchStart(vidvudsIsEmbeddedTrainingWorker() ? 1200 : 0);
 		}
 	}
 
@@ -1111,13 +1381,13 @@ class VidvudsTrainingMenuPanel {
 			window.alert("Trajectory progress needs a completed time on this track first.");
 			return !1;
 		}
+		const spawnWorkers = !1 !== options.spawnWorkers;
 		const launchMetadata = {
 			id: this.selectedTrack.id,
 			name: this.selectedTrack.name
 		};
 		const canStartTrack = null != this.selectedTrack.trackData && "function" == typeof this.startPlay || "string" == typeof this.selectedTrack.trackExportString && "function" == typeof this.startExportTrack;
 		if (!canStartTrack) return !1;
-		const spawnWorkers = !1 !== options.spawnWorkers;
 		const openDashboard = !1 !== options.openDashboard;
 		this.config = {
 			...launchConfig,
@@ -1151,13 +1421,13 @@ class VidvudsTrainingMenuPanel {
 		};
 		const launchMode = null != this.selectedTrack.trackData ? "track_data" : "track_export";
 		try {
-			this.dispose();
 			null != this.selectedTrack.trackData && "function" == typeof this.startPlay ? this.startPlay(this.selectedTrack.trackData, launchMetadata) : "string" == typeof this.selectedTrack.trackExportString && "function" == typeof this.startExportTrack && this.startExportTrack(this.selectedTrack.trackExportString, launchMetadata);
 			vidvudsDebugLog("training_start_invoked", {
 				launchMode,
 				track: vidvudsDebugTrackSummary(this.selectedTrack),
 				pendingLaunch: vidvudsTrainingState.pendingLaunch
 			});
+			this.dispose();
 			return !0;
 		} catch (error) {
 			vidvudsDebugLog("training_start_threw", {
@@ -1165,6 +1435,10 @@ class VidvudsTrainingMenuPanel {
 				track: vidvudsDebugTrackSummary(this.selectedTrack),
 				error
 			});
+			if (null != this.autoLaunch && this.autoLaunchAttemptCount < 80 && /mesh is not loaded/i.test(String(error && (error.message || error)))) {
+				this.scheduleAutoLaunchStart(300);
+				return !1;
+			}
 			throw error;
 		}
 	}
@@ -1221,6 +1495,32 @@ class VidvudsTrainingMenuPanel {
 		}));
 		row.appendChild(input);
 		parent.appendChild(row);
+	}
+
+	addVisionSettings(parent) {
+		parent.appendChild(vidvudsCreateElement("h2", "", "Vision"));
+		this.addChoiceSetting(parent, "Camera window", this.config.visionFitMode, Object.entries(vidvudsTrainingVisionFitModes).map((([value, config]) => ({
+			title: config.label,
+			value
+		}))), (value => {
+			this.config.visionFitMode = value;
+		}));
+		this.addChoiceSetting(parent, "Policy head", this.config.policyHead, Object.entries(vidvudsTrainingPolicyHeads).map((([value, config]) => ({
+			title: config.label,
+			value
+		}))), (value => {
+			this.config.policyHead = value;
+		}));
+		this.addRangeSetting(parent, "Vision width", "visionFeatureWidth", 112, 512, 14, (value => `${Math.round(value)} px`));
+		this.addRangeSetting(parent, "Vision height", "visionFeatureHeight", 112, 512, 14, (value => `${Math.round(value)} px`));
+		this.addRangeSetting(parent, "Vision capture", "visionCaptureHz", 2, 30, 1, (value => `${Math.round(value)} Hz`));
+		this.addRangeSetting(parent, "Vision memory", "visionMemoryFrames", 1, 8, 1, (value => `${Math.round(value)} frames`));
+		if ("transformer" === this.config.policyHead) {
+			this.addRangeSetting(parent, "Token grid X", "visionTokenGridX", 1, 12, 1, (value => `${Math.round(value)}`));
+			this.addRangeSetting(parent, "Token grid Y", "visionTokenGridY", 1, 8, 1, (value => `${Math.round(value)}`));
+		}
+		this.addRangeSetting(parent, "Window X", "visionCropX", 0, 1, 0.01, (value => `${Math.round(100 * value)}%`));
+		this.addRangeSetting(parent, "Window Y", "visionCropY", 0, 1, 0.01, (value => `${Math.round(100 * value)}%`));
 	}
 
 	addTextSetting(parent, label, value, onChange) {
@@ -1292,6 +1592,12 @@ class VidvudsTrainingMenuPanel {
 		}))), (value => {
 			this.config.actionSpace = value;
 		}));
+		this.addChoiceSetting(this.container, "Observation", this.config.observationMode, Object.entries(vidvudsTrainingObservationModes).map((([value, config]) => ({
+			title: config.label,
+			value
+		}))), (value => {
+			this.config.observationMode = value;
+		}));
 		this.addRangeSetting(this.container, "Decision rate", "decisionHz", 5, 100, 1, (value => `${Math.round(value)} Hz`));
 		this.addChoiceSetting(this.container, "Manual takeover", this.config.manualFallback, [{
 			title: "Off",
@@ -1302,6 +1608,15 @@ class VidvudsTrainingMenuPanel {
 			}], (value => {
 				this.config.manualFallback = !!value;
 			}));
+		this.addChoiceSetting(this.container, "Launch assist", this.config.launchAssist, [{
+			title: "On",
+			value: !0
+		}, {
+			title: "Off",
+			value: !1
+		}], (value => {
+			this.config.launchAssist = !!value;
+		}));
 		this.addChoiceSetting(this.container, "Off-track step penalty", this.config.offTrackStepPenalty, [{
 			title: "Off",
 			value: !1
@@ -1335,6 +1650,7 @@ class VidvudsTrainingMenuPanel {
 		}));
 		this.addRangeSetting(this.container, "Sensor length", "sensorLength", 20, 140, 1, (value => `${Math.round(value)} m`));
 		this.addRangeSetting(this.container, "Sensor height", "sensorOriginHeight", 0.05, 1.2, 0.01, (value => value.toFixed(2)));
+		this.addVisionSettings(this.container);
 		this.container.appendChild(vidvudsCreateElement("h2", "", "Workers"));
 		this.addRangeSetting(this.container, "Workers", "workerCount", 1, 48, 1, (value => `${Math.round(value)}`));
 		this.addRangeSetting(this.container, "Sim speed", "timeScale", vidvudsMinimumTimeScale(this.config.decisionHz), 64, 0.05, (value => `${Number(value).toFixed(2)}x`));
@@ -1373,17 +1689,6 @@ class VidvudsTrainingMenuPanel {
 			});
 		}));
 		buttonWrapper.appendChild(clusterButton);
-		const visibleButton = vidvudsCreateElement("button", "button", "Start Single View");
-		visibleButton.disabled = null == this.selectedTrack || requiresTrajectoryRecord;
-		visibleButton.addEventListener("click", (() => {
-			vidvudsSafePlayClick(this.audio);
-			this.start({
-				spawnWorkers: !1,
-				openDashboard: !1,
-				workerMode: "primary"
-			});
-		}));
-		buttonWrapper.appendChild(visibleButton);
 		this.root.appendChild(buttonWrapper);
 		this.root.scrollTop = previousRootScrollTop;
 		this.container.scrollTop = previousContainerScrollTop;
@@ -1400,8 +1705,9 @@ class VidvudsTrainingMenuPanel {
 }
 
 class VidvudsTrainingVisionPanel {
-	constructor() {
+	constructor(runtime = null) {
 		this.disposed = !1;
+		this.runtime = runtime;
 		this.root = vidvudsCreateElement("div", "training-vision");
 		const header = vidvudsCreateElement("div", "header");
 		header.appendChild(vidvudsCreateElement("h2", "", "AI Vision"));
@@ -1411,15 +1717,84 @@ class VidvudsTrainingVisionPanel {
 		}));
 		header.appendChild(closeButton);
 		this.root.appendChild(header);
-		const note = vidvudsCreateElement("p", "hint", "Drive manually and compare what the policy sees: sensor fan, target vector, wheel contacts, and local velocity.");
+		const note = vidvudsCreateElement("p", "hint", "Live policy camera crop. Pick the window once, then train with the same settings.");
 		this.root.appendChild(note);
 		this.canvas = vidvudsCreateElement("canvas", "vision-canvas");
 		this.canvas.width = 420;
-		this.canvas.height = 220;
+		this.canvas.height = 245;
 		this.root.appendChild(this.canvas);
+		this.previewImage = new Image;
+		this.previewReady = !1;
+		this.previewDataUrl = "";
+		this.previewRequestedAt = 0;
+		this.viewMode = "panel";
+		this.attentionImage = new Image;
+		this.attentionReady = !1;
+		this.attentionDataUrl = "";
+		this.attentionRequestedAt = 0;
+		this.attentionRequestId = null;
+		this.attentionError = "";
+		this.previewImage.addEventListener("load", (() => {
+			this.previewReady = !0;
+			this.drawPreviewImage();
+		}));
+		this.attentionImage.addEventListener("load", (() => {
+			this.attentionReady = !0;
+			this.drawPreviewImage();
+		}));
+		const viewRow = vidvudsCreateElement("div", "vision-view-row");
+		viewRow.appendChild(vidvudsCreateElement("p", "", "View"));
+		const viewWrapper = vidvudsCreateElement("div", "button-wrapper");
+		this.viewButtons = new Map;
+		[
+			["panel", "Panel"],
+			["dino", "DINO Input"],
+			["attention", "Attention"]
+		].forEach((([value, label]) => {
+			const button = vidvudsCreateElement("button", "button", label);
+			button.addEventListener("click", (() => {
+				this.setViewMode(value);
+			}));
+			viewWrapper.appendChild(button);
+			this.viewButtons.set(value, button);
+		}));
+		const openButton = vidvudsCreateElement("button", "button", "Open");
+		openButton.addEventListener("click", (() => {
+			this.openDinoInput();
+		}));
+		viewWrapper.appendChild(openButton);
+		viewRow.appendChild(viewWrapper);
+		this.root.appendChild(viewRow);
+		if (null != this.runtime) {
+			this.controls = vidvudsCreateElement("div", "vision-controls");
+			this.fitButtons = new Map;
+			const fitRow = vidvudsCreateElement("div", "control-row");
+			fitRow.appendChild(vidvudsCreateElement("p", "", "Window"));
+			const fitWrapper = vidvudsCreateElement("div", "button-wrapper");
+			Object.entries(vidvudsTrainingVisionFitModes).forEach((([value, config]) => {
+				const button = vidvudsCreateElement("button", "button", config.label);
+				button.addEventListener("click", (() => {
+					this.runtime.updateVisionConfig({
+						visionFitMode: value
+					});
+					this.syncControls();
+				}));
+				fitWrapper.appendChild(button);
+				this.fitButtons.set(value, button);
+			}));
+			fitRow.appendChild(fitWrapper);
+			this.controls.appendChild(fitRow);
+			this.widthSlider = this.addSliderControl("Width", "visionFeatureWidth", 112, 512, 14, (value => `${Math.round(value)} px`));
+			this.heightSlider = this.addSliderControl("Height", "visionFeatureHeight", 112, 512, 14, (value => `${Math.round(value)} px`));
+			this.captureSlider = this.addSliderControl("Capture", "visionCaptureHz", 2, 30, 1, (value => `${Math.round(value)} Hz`));
+			this.memorySlider = this.addSliderControl("Memory", "visionMemoryFrames", 1, 8, 1, (value => `${Math.round(value)} frames`));
+			this.cropXSlider = this.addSliderControl("Pan X", "visionCropX", 0, 1, 0.01, (value => `${Math.round(100 * value)}%`));
+			this.cropYSlider = this.addSliderControl("Pan Y", "visionCropY", 0, 1, 0.01, (value => `${Math.round(100 * value)}%`));
+			this.root.appendChild(this.controls);
+		}
 		this.readout = vidvudsCreateElement("div", "vision-readout");
 		this.readoutNodes = new Map;
-		["Speed", "Ground", "Target", "Velocity", "Lane", "Wheels", "Checkpoint"].forEach((label => {
+		["Size", "Mode", "Bytes", "Speed", "Checkpoint"].forEach((label => {
 			const metric = vidvudsCreateElement("div", "metric");
 			metric.appendChild(vidvudsCreateElement("p", "", label));
 			const value = vidvudsCreateElement("strong", "", "-");
@@ -1429,95 +1804,181 @@ class VidvudsTrainingVisionPanel {
 		}));
 		this.root.appendChild(this.readout);
 		document.getElementById("ui").appendChild(this.root);
+		this.syncControls();
+		this.syncViewButtons();
 	}
 
-	update(state, sensorConfig) {
-		if (this.disposed) return;
+	drawPreviewImage() {
+		if (this.disposed || !this.previewReady) return;
 		const context = this.canvas.getContext("2d");
 		if (null == context) return;
+		const image = "attention" === this.viewMode && this.attentionReady ? this.attentionImage : this.previewImage;
+		if (null == image || !Number.isFinite(image.naturalWidth) || image.naturalWidth <= 0) return;
 		const width = this.canvas.width;
 		const height = this.canvas.height;
 		context.clearRect(0, 0, width, height);
 		context.fillStyle = "rgba(8, 14, 24, 0.96)";
 		context.fillRect(0, 0, width, height);
-		context.strokeStyle = "rgba(255, 255, 255, 0.08)";
-		context.lineWidth = 1;
-		for (let index = 1; index <= 4; index++) {
-			const y = height - 24 - 40 * index;
-			context.beginPath();
-			context.moveTo(18, y);
-			context.lineTo(width - 18, y);
-			context.stroke();
+		const aspect = Math.max(image.naturalWidth / Math.max(image.naturalHeight, 1), .1);
+		let drawWidth = width - 24;
+		let drawHeight = Math.min(height - 20, drawWidth / aspect);
+		let dx = 12;
+		let dy = 10;
+		if ("dino" === this.viewMode || "attention" === this.viewMode) {
+			if (width / height > aspect) {
+				drawHeight = height;
+				drawWidth = height * aspect;
+				dx = .5 * (width - drawWidth);
+				dy = 0;
+			} else {
+				drawWidth = width;
+				drawHeight = width / aspect;
+				dx = 0;
+				dy = .5 * (height - drawHeight);
+			}
 		}
-		const centerX = width / 2;
-		const originY = height - 28;
+		context.drawImage(image, dx, dy, drawWidth, drawHeight);
+		if ("attention" === this.viewMode && !this.attentionReady) {
+			context.fillStyle = "rgba(8, 14, 24, 0.56)";
+			context.fillRect(0, height - 36, width, 36);
+			context.fillStyle = "rgba(255, 255, 255, 0.9)";
+			context.font = "18px sans-serif";
+			context.fillText(this.attentionError || "Loading DINO attention", 12, height - 13);
+		}
+		if ("dino" !== this.viewMode && "attention" !== this.viewMode) {
+			context.strokeStyle = "rgba(255, 255, 255, 0.72)";
+			context.lineWidth = 2;
+			context.strokeRect(dx, dy, drawWidth, drawHeight);
+		}
+	}
+
+	drawPreviewPlaceholder() {
+		const context = this.canvas.getContext("2d");
+		if (null == context) return;
+		context.clearRect(0, 0, this.canvas.width, this.canvas.height);
+		context.fillStyle = "rgba(8, 14, 24, 0.96)";
+		context.fillRect(0, 0, this.canvas.width, this.canvas.height);
+	}
+
+	addSliderControl(label, key, min, max, step, formatter) {
+		const row = vidvudsCreateElement("div", "control-row");
+		const title = vidvudsCreateElement("p", "", "");
+		const input = vidvudsCreateElement("input");
+		input.type = "range";
+		input.min = String(min);
+		input.max = String(max);
+		input.step = String(step);
+		const syncTitle = () => {
+			const value = Number(this.runtime.config[key]);
+			title.textContent = `${label}: ${formatter(value)}`;
+			input.value = String(value);
+		};
+		input.addEventListener("input", (() => {
+			const value = vidvudsClamp(Number(input.value), min, max);
+			this.runtime.updateVisionConfig({
+				[key]: value
+			});
+			syncTitle();
+		}));
+		row.appendChild(title);
+		row.appendChild(input);
+		this.controls.appendChild(row);
+		syncTitle();
+		return {
+			input,
+			syncTitle
+		};
+	}
+
+	syncControls() {
+		if (null == this.runtime) return;
+		const mode = this.runtime.config.visionFitMode;
+		this.fitButtons && this.fitButtons.forEach(((button, value) => {
+			button.classList.toggle("selected", value === mode);
+		}));
+		[this.widthSlider, this.heightSlider, this.captureSlider, this.memorySlider, this.cropXSlider, this.cropYSlider].forEach((slider => {
+			null != slider && slider.syncTitle();
+		}));
+	}
+
+	syncViewButtons() {
+		this.viewButtons && this.viewButtons.forEach(((button, value) => {
+			button.classList.toggle("selected", value === this.viewMode);
+		}));
+	}
+
+	setViewMode(mode) {
+		this.viewMode = "attention" === mode ? "attention" : "dino" === mode ? "dino" : "panel";
+		this.syncViewButtons();
+		"attention" === this.viewMode && this.requestDinoAttention(!0);
+		this.drawPreviewImage();
+	}
+
+	openDinoInput() {
+		const config = null != this.runtime ? this.runtime.config : vidvudsVisionCaptureState.config || vidvudsNormalizeTrainingConfig(vidvudsTrainingDefaults);
+		const frame = vidvudsCaptureVisionFrame(config);
+		const dataUrl = "attention" === this.viewMode && this.attentionDataUrl ? this.attentionDataUrl : null != frame && "string" == typeof frame.dataUrl ? frame.dataUrl : this.previewDataUrl;
+		if (!dataUrl) return;
+		const opened = window.open("", "polytrack-dino-input");
+		if (null == opened) return;
+		opened.document.open();
+		const title = "attention" === this.viewMode ? "DINO Attention" : "DINO Input";
+		opened.document.write(`<!doctype html><html><head><title>${title}</title><style>html,body{margin:0;background:#080e18;color:#f3f7fb;font-family:sans-serif}body{display:grid;place-items:center;min-height:100vh}img{max-width:100vw;max-height:100vh;image-rendering:auto}</style></head><body><img src="${dataUrl}" alt="${title}"></body></html>`);
+		opened.document.close();
+	}
+
+	requestDinoAttention(force) {
+		if (this.disposed || null == this.runtime || "function" != typeof this.runtime.requestDinoAttention) return;
+		const now = performance.now();
+		if (!force && (this.attentionRequestId || now - this.attentionRequestedAt < 1500)) return;
+		const frame = vidvudsCaptureVisionObservation(this.runtime.config);
+		if (null == frame || "string" != typeof frame.dataUrl) return;
+		this.attentionRequestedAt = now;
+		this.attentionError = "";
+		this.attentionRequestId = this.runtime.requestDinoAttention(frame);
+		this.drawPreviewImage();
+	}
+
+	onVisionDebug(message) {
+		if (null == message || message.requestId !== this.attentionRequestId) return;
+		this.attentionRequestId = null;
+		const visualization = null != message.visualization && "object" == typeof message.visualization ? message.visualization : null;
+		if (null != visualization && "string" == typeof visualization.dataUrl) {
+			this.attentionDataUrl = visualization.dataUrl;
+			this.attentionReady = !1;
+			this.attentionImage.src = visualization.dataUrl;
+		} else {
+			this.attentionError = "DINO attention unavailable";
+			this.drawPreviewImage();
+		}
+	}
+
+	update(state, sensorConfig) {
+		if (this.disposed) return;
+		const config = null != this.runtime ? this.runtime.config : vidvudsVisionCaptureState.config || vidvudsNormalizeTrainingConfig(vidvudsTrainingDefaults);
+		const frame = vidvudsCaptureVisionObservation(config);
+		if (null != frame && "string" == typeof frame.dataUrl) {
+			const now = performance.now();
+			if (frame.dataUrl !== this.previewDataUrl && now - this.previewRequestedAt > 200) {
+				this.previewDataUrl = frame.dataUrl;
+				this.previewRequestedAt = now;
+				this.previewImage.src = frame.dataUrl;
+			} else this.drawPreviewImage();
+			this.readoutNodes.get("Size").textContent = `${frame.width}x${frame.height}`;
+			this.readoutNodes.get("Mode").textContent = vidvudsTrainingVisionFitModes[config.visionFitMode].label;
+			this.readoutNodes.get("Bytes").textContent = `${Math.round(Number(frame.approxBytes || 0) / 1024)} KB`;
+		} else if (this.previewReady) this.drawPreviewImage();
+		else this.drawPreviewPlaceholder();
+		"attention" === this.viewMode && this.requestDinoAttention(!1);
 		const preview = vidvudsTrainingFeaturePreview(state);
 		if (null == preview) {
-			this.readoutNodes.forEach((node => {
-				node.textContent = "-";
-			}));
+			this.readoutNodes.get("Speed").textContent = "-";
+			this.readoutNodes.get("Checkpoint").textContent = "-";
 			return;
 		}
-		const stateAngles = Array.isArray(state && state.sensors) && state.sensors.length === preview.sensors.length ? state.sensors.map((sensor => Number.isFinite(sensor && sensor.angleDegrees) ? Number(sensor.angleDegrees) : null)) : [];
-		const angles = stateAngles.length === preview.sensors.length && stateAngles.every((value => Number.isFinite(value))) ? stateAngles : Array.isArray(sensorConfig && sensorConfig.sensorAnglesDegrees) && sensorConfig.sensorAnglesDegrees.length === preview.sensors.length ? sensorConfig.sensorAnglesDegrees : preview.sensors.map(((value, index, list) => -90 + 180 * index / Math.max(list.length - 1, 1)));
-		const maxRadius = 132;
-		context.fillStyle = "rgba(255, 255, 255, 0.56)";
-		context.font = '12px "Avenir Next", sans-serif';
-		context.fillText("L", 20, originY - 6);
-		context.fillText("R", width - 28, originY - 6);
-		preview.sensors.forEach(((distance, index) => {
-			// Training physics uses local +X as car-left, so mirror to screen space.
-			const angle = -(Number(angles[index]) || 0) * Math.PI / 180;
-			const radius = maxRadius * (0.2 + .8 * vidvudsClamp(distance, 0, 1));
-			const hitRadius = maxRadius * vidvudsClamp(distance, 0, 1);
-			const targetX = centerX + Math.sin(angle) * radius;
-			const targetY = originY - Math.cos(angle) * radius;
-			const hitX = centerX + Math.sin(angle) * hitRadius;
-			const hitY = originY - Math.cos(angle) * hitRadius;
-			context.strokeStyle = distance < .3 ? "#ff8d8d" : distance < .6 ? "#ffd86d" : "rgba(126, 240, 164, 0.88)";
-			context.lineWidth = 2;
-			context.beginPath();
-			context.moveTo(centerX, originY);
-			context.lineTo(targetX, targetY);
-			context.stroke();
-			context.fillStyle = context.strokeStyle;
-			context.beginPath();
-			context.arc(hitX, hitY, 4, 0, 2 * Math.PI);
-			context.fill();
-		}));
-		const targetScale = 54;
-		const targetX = centerX - vidvudsClamp(preview.localTarget.x / 120, -1.4, 1.4) * targetScale;
-		const targetY = originY - vidvudsClamp(preview.localTarget.z / 120, -1.4, 1.4) * targetScale;
-		context.strokeStyle = "#7ef0a4";
-		context.lineWidth = 3;
-		context.beginPath();
-		context.moveTo(centerX, originY);
-		context.lineTo(targetX, targetY);
-		context.stroke();
-		context.fillStyle = "#7ef0a4";
-		context.beginPath();
-		context.arc(targetX, targetY, 5, 0, 2 * Math.PI);
-		context.fill();
-		context.fillStyle = "#ffffff";
-		context.beginPath();
-		context.moveTo(centerX, originY - 18);
-		context.lineTo(centerX - 12, originY + 10);
-		context.lineTo(centerX + 12, originY + 10);
-		context.closePath();
-		context.fill();
-		preview.wheelContacts.forEach(((contact, index) => {
-			const x = 18 + index * 28;
-			const y = 18;
-			context.fillStyle = contact ? "#7ef0a4" : "rgba(255,255,255,0.12)";
-			context.fillRect(x, y, 18, 18);
-		}));
-		this.readoutNodes.get("Speed").textContent = `${preview.speedKmh.toFixed(1)} km/h`;
-		this.readoutNodes.get("Ground").textContent = `${preview.heightAboveGround.toFixed(2)} m`;
-		this.readoutNodes.get("Target").textContent = `${preview.localTarget.x.toFixed(1)}, ${preview.localTarget.y.toFixed(1)}, ${preview.localTarget.z.toFixed(1)}`;
-		this.readoutNodes.get("Velocity").textContent = `${preview.localVelocity.x.toFixed(1)}, ${preview.localVelocity.y.toFixed(1)}, ${preview.localVelocity.z.toFixed(1)}`;
-		this.readoutNodes.get("Lane").textContent = `off ${preview.laneOffset.toFixed(2)} | align ${(100 * preview.gateAlignment).toFixed(0)}%`;
-		this.readoutNodes.get("Wheels").textContent = preview.wheelContacts.map((contact => contact ? "1" : "0")).join(" ");
-		this.readoutNodes.get("Checkpoint").textContent = `${null != preview.checkpointDistance ? preview.checkpointDistance.toFixed(1) + " m" : "-"} | ${null != preview.finishDistance ? preview.finishDistance.toFixed(1) + " m finish" : "finish -"}`;
+		this.readoutNodes.get("Speed").textContent = `${Math.round(preview.speedKmh)} km/h`;
+		this.readoutNodes.get("Checkpoint").textContent = `${Number(state.checkpointIndex) || 0}/${Number(state.totalCheckpoints) || 0}`;
+		return;
 	}
 
 	dispose() {
@@ -1851,7 +2312,7 @@ class VidvudsTrainingEnvWorkerClient {
 	}
 
 	appliedControls(state = null) {
-		if (null == state || (!0 !== state.started && !0 !== state.finished && 0 === Number(state.checkpointIndex || 0))) return {
+		if (!1 !== this.runtime.config.launchAssist && (null == state || (!0 !== state.started && !0 !== state.finished && 0 === Number(state.checkpointIndex || 0)))) return {
 			up: !0,
 			right: !1,
 			down: !1,
@@ -1898,8 +2359,9 @@ class VidvudsTrainingEnvWorkerClient {
 class VidvudsTrainingRuntime {
 	constructor(config) {
 		this.config = vidvudsNormalizeTrainingConfig(config);
+		vidvudsVisionCaptureState.config = this.config;
 		this.embeddedWorker = "embedded" === this.config.workerMode || vidvudsIsEmbeddedTrainingWorker();
-		this.useEmbeddedClusterWorkers = !1;
+		this.useEmbeddedClusterWorkers = !this.embeddedWorker && ("vision" === this.config.observationMode || "hybrid" === this.config.observationMode);
 		this.sensorConfig = vidvudsCreateSensorConfig(this.config);
 		this.sessionId = `${Date.now()}-${Math.floor(1e6 * Math.random())}`;
 		this.latestControls = vidvudsNormalizeControls();
@@ -1917,6 +2379,9 @@ class VidvudsTrainingRuntime {
 			this.appliedTimeScale = 1;
 			this.lastSentFrame = -1;
 			this.lastDecisionSimTime = -1;
+			this.controlInFlight = !1;
+			this.controlSentAtMs = 0;
+			this.lastControlLatencyMs = 0;
 			this.decisionIntervalSeconds = 1 / Math.max(Number(this.config.decisionHz) || vidvudsTrainingDefaults.decisionHz, 1);
 			this.resetPending = !1;
 			this.persistSpectatorOnReset = !1;
@@ -1931,6 +2396,7 @@ class VidvudsTrainingRuntime {
 			this.activeLaunchHeartbeatAt = 0;
 			this.lastObservedStateActive = null;
 			this.helloSent = !1;
+			this.trainerReady = !1;
 			this.needsReconnectReset = !1;
 			this.deferHelloUntilReset = !1;
 			this.resetRetryAtMs = 0;
@@ -2083,7 +2549,19 @@ class VidvudsTrainingRuntime {
 			null != this.visionPanel && (this.visionPanel.dispose(), this.visionPanel = null);
 			return;
 		}
-		null == this.visionPanel && (this.visionPanel = new VidvudsTrainingVisionPanel);
+		null == this.visionPanel && (this.visionPanel = new VidvudsTrainingVisionPanel(this));
+	}
+
+	updateVisionConfig(patch) {
+		this.config = vidvudsNormalizeTrainingConfig({
+			...this.config,
+			...patch
+		});
+		vidvudsVisionCaptureState.config = this.config;
+		vidvudsVisionCaptureState.latestObservation = null;
+		vidvudsVisionCaptureState.latestCapturedAt = 0;
+		vidvudsVisionCaptureState.latestConfigKey = "";
+		vidvudsTrainingState.lastConfig = vidvudsNormalizeTrainingConfig(this.config);
 	}
 
 		toggleSpectator(forceEnabled) {
@@ -2142,6 +2620,9 @@ class VidvudsTrainingRuntime {
 				this.socket.addEventListener("open", (() => {
 					this.receivedPrimaryControl = !1;
 					this.helloSent = !1;
+					this.trainerReady = !1;
+					this.controlInFlight = !1;
+					this.controlSentAtMs = 0;
 					this.setConnectionState("connected", "Connected");
 					vidvudsDebugLog("runtime_socket_open", {
 						sessionId: this.sessionId,
@@ -2173,6 +2654,9 @@ class VidvudsTrainingRuntime {
 				this.socket.addEventListener("close", (event => {
 					this.latestControls = vidvudsNormalizeControls();
 					this.helloSent = !1;
+					this.trainerReady = !1;
+					this.controlInFlight = !1;
+					this.controlSentAtMs = 0;
 					this.needsReconnectReset = !this.disposed;
 					this.setConnectionState("disconnected", "Retrying");
 					vidvudsDebugLog("runtime_socket_close", {
@@ -2204,6 +2688,7 @@ class VidvudsTrainingRuntime {
 
 	sendHello() {
 		this.helloSent = !0;
+		this.trainerReady = !1;
 		this.deferHelloUntilReset = !1;
 		vidvudsDebugLog("runtime_send_hello", {
 			sessionId: this.sessionId,
@@ -2217,8 +2702,25 @@ class VidvudsTrainingRuntime {
 			config: this.config,
 			sensorConfig: this.sensorConfig,
 			track: vidvudsSafeGetTrackData(),
-			state: vidvudsCompactTrainingState(vidvudsSafeGetState())
+			state: vidvudsCompactTrainingState(vidvudsSafeGetState()),
+			visionObservation: this.captureVisionObservation()
 		});
+	}
+
+	captureVisionObservation() {
+		return vidvudsCaptureVisionObservation(this.config);
+	}
+
+	requestDinoAttention(visionObservation) {
+		if (null == this.socket || this.socket.readyState !== WebSocket.OPEN || null == visionObservation) return null;
+		const requestId = `vision-${Date.now()}-${Math.floor(1e6 * Math.random())}`;
+		this.send({
+			type: "vision_debug",
+			mode: "attention",
+			requestId,
+			visionObservation
+		});
+		return requestId;
 	}
 
 	handleMessage(raw) {
@@ -2237,6 +2739,7 @@ class VidvudsTrainingRuntime {
 			this.status.dashboardUrl = "string" == typeof message.dashboardUrl ? message.dashboardUrl : this.status.dashboardUrl;
 			this.resetPending = !1;
 			this.lastDecisionSimTime = -1;
+			this.trainerReady = !0;
 			vidvudsDebugLog("runtime_trainer_hello", {
 				sessionId: this.sessionId,
 				workerId: this.status.workerId,
@@ -2244,6 +2747,8 @@ class VidvudsTrainingRuntime {
 				dashboardUrl: this.status.dashboardUrl
 			});
 		} else if ("control" == message.type) {
+			this.controlInFlight = !1;
+			this.lastControlLatencyMs = this.controlSentAtMs > 0 ? Math.max(performance.now() - this.controlSentAtMs, 0) : this.lastControlLatencyMs;
 			this.receivedPrimaryControl = !0;
 			this.latestControls = vidvudsNormalizeControls(message.controls);
 			message.reset ? this.requestReset(message.reason) : this.resetPending = !1;
@@ -2268,8 +2773,12 @@ class VidvudsTrainingRuntime {
 			}));
 		} else if ("status" == message.type) {
 			null != message.status && this.mergeStatus(message.status);
+		} else if ("vision_debug" == message.type) {
+			null != this.visionPanel && "function" == typeof this.visionPanel.onVisionDebug && this.visionPanel.onVisionDebug(message);
 		} else if ("error" == message.type) {
 			this.setConnectionState("error", "Trainer Error");
+			this.trainerReady = !1;
+			this.controlInFlight = !1;
 			null != message.message && (this.status.lastResetReason = message.message);
 			vidvudsDebugLog("runtime_trainer_error", {
 				sessionId: this.sessionId,
@@ -2457,7 +2966,8 @@ class VidvudsTrainingRuntime {
 			appliedTimeScale: this.status.appliedTimeScale,
 			wallFps: this.status.wallFps,
 			wallDecisionRate: this.status.wallDecisionRate,
-			simDecisionRate: this.status.simDecisionRate
+			simDecisionRate: this.status.simDecisionRate,
+			controlLatencyMs: this.lastControlLatencyMs
 		};
 	}
 
@@ -2488,7 +2998,7 @@ class VidvudsTrainingRuntime {
 	updateUi() {
 		const state = vidvudsSafeGetState();
 		const checkpointText = null != state ? `${state.checkpointIndex}/${state.totalCheckpoints}` : "-";
-		const launchAssistActive = null != state && !0 !== state.started && !0 !== state.finished && 0 === Number(state.checkpointIndex);
+		const launchAssistActive = !1 !== this.config.launchAssist && null != state && !0 !== state.started && !0 !== state.finished && 0 === Number(state.checkpointIndex);
 		const actionLabel = launchAssistActive ? "launch_assist" : this.status.action;
 		const requestedScale = Number(this.status.requestedTimeScale || this.config.timeScale || 1);
 		const appliedScale = Number(this.status.appliedTimeScale || requestedScale);
@@ -2528,6 +3038,7 @@ class VidvudsTrainingRuntime {
 			null == this.clusterTrack && (this.clusterTrack = vidvudsSafeGetTrackData());
 			const runtimeMetrics = this.runtimeMetricsPayload();
 			const syncExtraEnvWorkers = () => {
+				if ("vision" === this.config.observationMode) return [];
 				if (this.useEmbeddedClusterWorkers) return [];
 				const track = this.clusterTrack || vidvudsSafeGetTrackData();
 				null != track && (this.clusterTrack = track);
@@ -2635,7 +3146,7 @@ class VidvudsTrainingRuntime {
 				this.updateUi();
 				return;
 			}
-			const appliedControls = !0 !== state.started && !0 !== state.finished && 0 === Number(state.checkpointIndex) ? {
+			const appliedControls = !1 !== this.config.launchAssist && !0 !== state.started && !0 !== state.finished && 0 === Number(state.checkpointIndex) ? {
 				up: !0,
 				right: !1,
 			down: !1,
@@ -2660,9 +3171,19 @@ class VidvudsTrainingRuntime {
 			const shouldSendStartedState = !0 === state.started && (this.lastDecisionSimTime < 0 || simTime - this.lastDecisionSimTime >= this.decisionIntervalSeconds - 1e-6);
 			const shouldSendTerminalState = !0 === state.finished && !this.resetPending;
 			const shouldSendStartupState = !0 !== state.started;
-				const shouldSendState = this.helloSent && null != this.socket && this.socket.readyState === WebSocket.OPEN && state.frame !== this.lastSentFrame && (shouldSendStartupState || shouldSendStartedState || shouldSendTerminalState);
+			if (this.controlInFlight && performance.now() - this.controlSentAtMs > 2000) {
+				this.controlInFlight = !1;
+				vidvudsDebugLog("runtime_control_timeout", {
+					sessionId: this.sessionId,
+					workerId: this.status.workerId,
+					latencyMs: Math.round(performance.now() - this.controlSentAtMs)
+				});
+			}
+				const shouldSendState = this.helloSent && this.trainerReady && !this.controlInFlight && null != this.socket && this.socket.readyState === WebSocket.OPEN && state.frame !== this.lastSentFrame && (shouldSendStartupState || shouldSendStartedState || shouldSendTerminalState);
 		if (shouldSendState) {
 			this.lastSentFrame = state.frame;
+			this.controlInFlight = !0;
+			this.controlSentAtMs = performance.now();
 			if (!0 === state.started) {
 				this.lastDecisionSimTime = simTime;
 				this.recordDecision(nowSeconds, simTime);
@@ -2671,6 +3192,7 @@ class VidvudsTrainingRuntime {
 				type: "state",
 				sessionId: this.sessionId,
 				state: vidvudsCompactTrainingState(state),
+				visionObservation: this.captureVisionObservation(),
 				runtime: runtimeMetrics,
 				extraStates
 			});
@@ -2691,6 +3213,10 @@ class VidvudsTrainingRuntime {
 		}));
 		this.extraClients.clear();
 		null != this.visionPanel && (this.visionPanel.dispose(), this.visionPanel = null);
+		vidvudsVisionCaptureState.config = null;
+		vidvudsVisionCaptureState.latestObservation = null;
+		vidvudsVisionCaptureState.latestCapturedAt = 0;
+		vidvudsVisionCaptureState.latestConfigKey = "";
 		!this.embeddedWorker && window.removeEventListener("message", this.handleWorkerMessage);
 		null != this.clusterPanel && (this.clusterPanel.dispose(), this.clusterPanel = null);
 		this.clusterWorkers.clear();

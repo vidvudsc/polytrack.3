@@ -1,2 +1,4 @@
 torch>=2.2
 websockets>=12,<14
+pillow>=10
+transformers>=4.42

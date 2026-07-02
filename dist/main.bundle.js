@@ -23016,6 +23016,7 @@
 				}), nS(this, KM, e, "f"), nS(this, ZM, t, "f"), nS(this, JM, new Xs({
 					antialias: t.getSettingBoolean(jl.Antialiasing),
 					powerPreference: "high-performance",
+					preserveDrawingBuffer: !0,
 					canvas: e
 				}), "f"), rS(this, JM, "f").outputColorSpace = Y, rS(this, JM, "f").shadowMap.enabled = !0, nS(this, QM, new Ys, "f"), rS(this, QM, "f").fog = new qs(6793641, .001), rS(this, QM, "f").add(new gl(3891597, 11714755, 4.7)), nS(this, eS, new kl(16777215, 4.7), "f"), rS(this, eS, "f").position.set(rS(this, tS, "f").x, rS(this, tS, "f").y, rS(this, tS, "f").z), rS(this, eS, "f").castShadow = !0, rS(this, eS, "f").shadow.camera.top = 10, rS(this, eS, "f").shadow.camera.right = 10, rS(this, eS, "f").shadow.camera.bottom = -10, rS(this, eS, "f").shadow.camera.left = -10, rS(this, eS, "f").shadow.camera.near = 1, rS(this, eS, "f").shadow.camera.far = 50, rS(this, eS, "f").shadow.mapSize.width = 2048, rS(this, eS, "f").shadow.mapSize.height = 2048, rS(this, QM, "f").add(rS(this, eS, "f")), rS(this, QM, "f").add(rS(this, eS, "f").target)
 			}
@@ -23031,7 +23032,10 @@
 					const e = Math.min(i, rS(this, JM, "f").capabilities.maxTextureSize);
 					rS(this, eS, "f").shadow.mapSize.width == e && rS(this, eS, "f").shadow.mapSize.height == e || (rS(this, eS, "f").shadow.mapSize.setScalar(e), null === (t = rS(this, eS, "f").shadow.map) || void 0 === t || t.dispose(), rS(this, eS, "f").shadow.map = null)
 				}
-				null != e && (rS(this, eS, "f").position.set(e.x + rS(this, tS, "f").x, e.y + rS(this, tS, "f").y, e.z + rS(this, tS, "f").z), rS(this, eS, "f").target.position.copy(e)), rS(this, YM, "m", iS).call(this), rS(this, JM, "f").render(rS(this, QM, "f"), rS(this, $M, "f"))
+				null != e && (rS(this, eS, "f").position.set(e.x + rS(this, tS, "f").x, e.y + rS(this, tS, "f").y, e.z + rS(this, tS, "f").z), rS(this, eS, "f").target.position.copy(e)), rS(this, YM, "m", iS).call(this), rS(this, JM, "f").render(rS(this, QM, "f"), rS(this, $M, "f"));
+				try {
+					null != window.vidvudsAfterMainRender && window.vidvudsAfterMainRender(rS(this, KM, "f"))
+				} catch (e) {}
 			}
 			getShadowDirection() {
 				return (new Ge).subVectors(rS(this, eS, "f").position, rS(this, eS, "f").target.position).normalize()

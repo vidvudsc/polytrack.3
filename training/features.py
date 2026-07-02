@@ -362,6 +362,10 @@ def flatten_state(state: Dict[str, object]) -> List[float]:
     return features
 
 
+def flatten_speed_state(state: Dict[str, object]) -> List[float]:
+    return [clamp(float(state.get("speedKmh", 0.0)) / 300.0, -2.0, 2.0)]
+
+
 def step_reward(
     previous_state: Dict[str, object],
     current_state: Dict[str, object],
