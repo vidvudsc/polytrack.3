@@ -524,7 +524,12 @@ class TrainingCoordinator:
         if bool(state.get("started")):
             current_time = float(state.get("timeSeconds", 0.0))
             seconds_since_progress = current_time - session.last_progress_time
-            if wheel_contact_count(state) == 0 and float(state.get("heightAboveGround", 0.0)) > 5.5 and seconds_since_progress >= 1.25:
+            if (
+                current_time >= 4.0
+                and wheel_contact_count(state) == 0
+                and float(state.get("heightAboveGround", 0.0)) > 8.0
+                and seconds_since_progress >= 3.0
+            ):
                 return "off_track"
             if current_time >= session.config["episodeTimeoutSeconds"]:
                 return "timeout"
