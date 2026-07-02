@@ -1174,7 +1174,7 @@ function vidvudsBuildWorkerUrl(launchKey, workerIndex) {
 	const url = new URL(window.location.href);
 	url.searchParams.set("vidvudsTrainingLaunch", launchKey);
 	url.searchParams.set("vidvudsTrainingWorker", String(workerIndex));
-	url.searchParams.set("vidvudsTrainingWorkerVersion", "20260702j");
+	url.searchParams.set("vidvudsTrainingWorkerVersion", "20260702k");
 	return url.toString();
 }
 
@@ -2419,6 +2419,14 @@ class VidvudsTrainingRuntime {
 			});
 			this.refreshClusterPanel();
 		};
+		this.handleNativeSpectatorHotkey = event => {
+			if (this.disposed || this.embeddedWorker || null == event || "Period" !== event.code) return;
+			const target = event.target;
+			const tagName = null != target && "string" == typeof target.tagName ? target.tagName.toUpperCase() : "";
+			if ("INPUT" === tagName || "TEXTAREA" === tagName || "SELECT" === tagName || !0 === (target && target.isContentEditable)) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+		};
 		this.status = {
 			connection: "connecting",
 			action: "idle",
@@ -2512,6 +2520,7 @@ class VidvudsTrainingRuntime {
 		this.root.appendChild(buttonRow);
 		document.getElementById("ui").appendChild(this.root);
 		if (!this.embeddedWorker) {
+			window.addEventListener("keydown", this.handleNativeSpectatorHotkey, !0);
 			if (this.useEmbeddedClusterWorkers) {
 				window.addEventListener("message", this.handleWorkerMessage);
 				const launchedWorkers = vidvudsLaunchEmbeddedWorkers({
@@ -2570,10 +2579,11 @@ class VidvudsTrainingRuntime {
 			if (null == api || "function" != typeof api.setSpectatorEnabled) return;
 			const state = vidvudsSafeGetState();
 			const enabled = "boolean" == typeof forceEnabled ? forceEnabled : !(null != state && !0 === state.spectator);
-			this.persistSpectatorOnReset = enabled;
-			!enabled && (this.persistedSpectatorPose = null, this.spectatorRestorePending = !1);
+			this.persistSpectatorOnReset = !1;
+			this.persistedSpectatorPose = null;
+			this.spectatorRestorePending = !1;
 			try {
-				enabled && null != this.persistedSpectatorPose ? api.setSpectatorEnabled(!0, this.persistedSpectatorPose) : api.setSpectatorEnabled(enabled);
+				api.setSpectatorEnabled(enabled);
 			} catch (error) {
 				console.error(error);
 			}
@@ -2802,7 +2812,14 @@ class VidvudsTrainingRuntime {
 				includeExtraClients && this.extraClients.forEach((client => {
 					null != client && client.requestReset(this.status.lastResetReason);
 				}));
-				this.persistSpectatorOnReset && (this.captureSpectatorPose(api), this.spectatorRestorePending = !0);
+				this.persistSpectatorOnReset = !1;
+				this.persistedSpectatorPose = null;
+				this.spectatorRestorePending = !1;
+				try {
+					"function" == typeof api.setSpectatorEnabled && api.setSpectatorEnabled(!1);
+				} catch (error) {
+					console.error(error);
+				}
 				vidvudsDebugLog(debugEvent, {
 					sessionId: this.sessionId,
 					reason: this.status.lastResetReason,
@@ -3106,7 +3123,6 @@ class VidvudsTrainingRuntime {
 			this.updateUi();
 			return;
 			}
-					!this.embeddedWorker && !0 === state.spectator && this.captureSpectatorPose(api);
 					const resetStateReached = Number(state.timeSeconds) < 2 && 0 === Number(state.checkpointIndex);
 					if (this.resetPending && resetStateReached) {
 						this.lastDecisionSimTime = -1;
@@ -3127,15 +3143,16 @@ class VidvudsTrainingRuntime {
 								timeSeconds: Number(state.timeSeconds) || 0,
 								checkpointIndex: Number(state.checkpointIndex) || 0
 							});
+							try {
+								"function" == typeof api.setSpectatorEnabled && api.setSpectatorEnabled(!1);
+							} catch (error) {
+								console.error(error);
+							}
 							api.resetCar();
 						}
 					}
 					if (this.deferHelloUntilReset && resetStateReached && null != this.socket && this.socket.readyState === WebSocket.OPEN) {
 						this.sendHello();
-				}
-				if (this.spectatorRestorePending && this.persistSpectatorOnReset) {
-					if (!0 === state.spectator) this.spectatorRestorePending = !1;
-					else if (resetStateReached && "function" == typeof api.setSpectatorEnabled) api.setSpectatorEnabled(!0, this.persistedSpectatorPose);
 				}
 			const localEpisodeTimedOut = !this.resetPending && !this.deferHelloUntilReset && !0 === state.started && Number(state.timeSeconds) >= Number(this.config.episodeTimeoutSeconds || 0);
 			if (localEpisodeTimedOut) {
@@ -3217,6 +3234,7 @@ class VidvudsTrainingRuntime {
 		vidvudsVisionCaptureState.latestObservation = null;
 		vidvudsVisionCaptureState.latestCapturedAt = 0;
 		vidvudsVisionCaptureState.latestConfigKey = "";
+		!this.embeddedWorker && window.removeEventListener("keydown", this.handleNativeSpectatorHotkey, !0);
 		!this.embeddedWorker && window.removeEventListener("message", this.handleWorkerMessage);
 		null != this.clusterPanel && (this.clusterPanel.dispose(), this.clusterPanel = null);
 		this.clusterWorkers.clear();
