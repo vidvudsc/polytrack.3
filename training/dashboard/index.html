@@ -5,7 +5,7 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1">
 		<title>PolyTrack Training Dashboard</title>
 		<link rel="stylesheet" href="/css/theme.css">
-		<link rel="stylesheet" href="./style.css?v=20260702b">
+		<link rel="stylesheet" href="./style.css?v=20260829a">
 	</head>
 	<body>
 		<div class="shell">
@@ -28,26 +28,49 @@
 				<a id="wsLabel" class="ws-label" href="#" target="_blank" rel="noreferrer">-</a>
 			</section>
 			<section id="summaryGrid" class="summary-grid"></section>
-				<section class="charts-grid">
-					<article class="chart-card">
-						<div class="chart-head">
-							<h2>Returns</h2>
-							<p>Episode, best, and running mean</p>
+			<section class="map-card">
+				<div class="map-head">
+					<div class="chart-head map-title">
+						<div>
+							<h2>Track Intelligence</h2>
+							<p>Top-down traffic density, live drives, and the highest-scoring racing lines</p>
 						</div>
-						<canvas id="returnsChart"></canvas>
-					</article>
-					<article class="chart-card">
-						<div class="chart-head">
-							<h2 id="lapChartTitle">Lap Times</h2>
-							<p id="lapChartNote">Finished runs, or checkpoint reach before the first finish</p>
-						</div>
-						<canvas id="lapChart"></canvas>
-					</article>
-					<article class="chart-card">
-						<div class="chart-head">
-							<h2>Losses</h2>
-							<p>Policy and value losses per PPO update</p>
-						</div>
+						<p id="mapStatus">Waiting for trajectory data</p>
+					</div>
+					<div class="map-controls" aria-label="Map layers">
+						<button id="toggleHeat" class="button map-toggle selected">Heatmap</button>
+						<button id="toggleBest" class="button map-toggle selected">Best Lines</button>
+						<button id="toggleLive" class="button map-toggle selected">Live Drives</button>
+					</div>
+				</div>
+				<canvas id="trackMap" aria-label="Top-down training trajectory map"></canvas>
+				<div class="map-legend">
+					<span><i class="legend-swatch heat"></i>Visit density</span>
+					<span><i class="legend-swatch best-line"></i>Best completed / learned route</span>
+					<span><i class="legend-swatch live-line"></i>Live workers</span>
+					<span><i class="legend-swatch gate"></i>Checkpoints</span>
+				</div>
+			</section>
+			<section class="charts-grid">
+				<article class="chart-card">
+					<div class="chart-head">
+						<h2>Returns</h2>
+						<p>Episode, best, and running mean</p>
+					</div>
+					<canvas id="returnsChart"></canvas>
+				</article>
+				<article class="chart-card">
+					<div class="chart-head">
+						<h2 id="lapChartTitle">Lap Times</h2>
+						<p id="lapChartNote">Finished runs, or checkpoint reach before the first finish</p>
+					</div>
+					<canvas id="lapChart"></canvas>
+				</article>
+				<article class="chart-card">
+					<div class="chart-head">
+						<h2>Losses</h2>
+						<p>Policy and value losses per PPO update</p>
+					</div>
 					<canvas id="lossChart"></canvas>
 				</article>
 				<article class="chart-card">
@@ -66,6 +89,6 @@
 				<div id="workersGrid" class="workers-grid"></div>
 			</section>
 		</div>
-		<script type="module" src="./app.js?v=20260702b"></script>
-		</body>
-	</html>
+		<script type="module" src="./app.js?v=20260829b"></script>
+	</body>
+</html>

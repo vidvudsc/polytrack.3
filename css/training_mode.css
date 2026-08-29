@@ -180,7 +180,7 @@
 
 .training-runtime > .button-row {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
+	grid-template-columns: repeat(5, minmax(0, 1fr));
 	gap: 8px;
 	margin-top: 12px;
 	flex-shrink: 0;
@@ -190,20 +190,6 @@
 
 .training-runtime > .button-row > .button {
 	min-width: 0;
-	width: 100%;
-	min-height: 58px;
-	margin: 0;
-	padding: 6px 8px;
-	box-sizing: border-box;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	font-size: 22px;
-	line-height: 1.05;
-	text-align: center;
-	white-space: normal;
-	overflow-wrap: anywhere;
-	overflow: hidden;
 }
 
 .training-runtime.connected > .header > p {
@@ -221,11 +207,11 @@
 
 .training-worker-embeds {
 	position: fixed;
-	left: -760px;
-	top: -460px;
-	width: 720px;
-	height: 420px;
-	overflow: hidden;
+	left: -10000px;
+	top: 0;
+	width: 320px;
+	height: 180px;
+	overflow: visible;
 	pointer-events: none;
 	opacity: 0.01;
 	z-index: -1;
@@ -235,8 +221,8 @@
 	position: absolute;
 	left: 0;
 	top: 0;
-	width: 720px;
-	height: 420px;
+	width: 320px;
+	height: 180px;
 	border: 0;
 	opacity: 0.01;
 	pointer-events: none;
@@ -341,88 +327,6 @@
 	border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.training-vision > .vision-view-row {
-	display: grid;
-	grid-template-columns: 64px minmax(0, 1fr);
-	align-items: center;
-	gap: 8px;
-	margin-bottom: 8px;
-}
-
-.training-vision > .vision-view-row > p {
-	margin: 0;
-	font-size: 16px;
-	line-height: 1.15;
-}
-
-.training-vision > .vision-view-row > .button-wrapper {
-	display: grid;
-	grid-template-columns: repeat(4, minmax(0, 1fr));
-	gap: 6px;
-	min-width: 0;
-}
-
-.training-vision > .vision-view-row > .button-wrapper > .button {
-	min-width: 0;
-	margin: 0;
-	padding: 6px 8px;
-	font-size: 16px;
-	line-height: 1.05;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-.training-vision > .vision-view-row > .button-wrapper > .button.selected {
-	background-color: rgba(126, 240, 164, 0.28);
-	border-color: rgba(126, 240, 164, 0.72);
-}
-
-.training-vision > .vision-controls {
-	display: grid;
-	gap: 8px;
-	margin-top: 10px;
-}
-
-.training-vision > .vision-controls > .control-row {
-	display: grid;
-	grid-template-columns: 88px minmax(0, 1fr);
-	align-items: center;
-	gap: 8px;
-}
-
-.training-vision > .vision-controls > .control-row > p {
-	margin: 0;
-	font-size: 16px;
-	line-height: 1.15;
-}
-
-.training-vision > .vision-controls > .control-row > input[type="range"] {
-	width: 100%;
-	min-width: 0;
-}
-
-.training-vision > .vision-controls > .control-row > .button-wrapper {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: 6px;
-	min-width: 0;
-}
-
-.training-vision > .vision-controls > .control-row > .button-wrapper > .button {
-	min-width: 0;
-	margin: 0;
-	padding: 6px 8px;
-	font-size: 18px;
-	line-height: 1.05;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-.training-vision > .vision-controls > .control-row > .button-wrapper > .button.selected {
-	background-color: rgba(126, 240, 164, 0.28);
-	border-color: rgba(126, 240, 164, 0.72);
-}
-
 .training-cluster > .cluster-canvas {
 	display: block;
 	width: 100%;
@@ -518,15 +422,5 @@
 
 	.training-mode-menu > .container > .setting > .button {
 		margin-left: 20px;
-	}
-
-	.training-vision {
-		left: 8px;
-		right: 8px;
-		width: auto;
-	}
-
-	.training-vision > .vision-controls > .control-row {
-		grid-template-columns: 76px minmax(0, 1fr);
 	}
 }

@@ -1,4 +1,7 @@
-torch>=2.2
-websockets>=12,<14
-pillow>=10
-transformers>=4.42
+torch>=2.7,<3
+torchrl>=0.10,<0.14
+tensordict>=0.10,<0.14
+websockets>=15,<16
+onnx>=1.18,<2
+onnxscript>=0.4,<0.8
+pillow>=11,<13

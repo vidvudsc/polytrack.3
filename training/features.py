@@ -4,6 +4,38 @@ import math
 from typing import Any, Dict, Iterable, List
 
 
+OBSERVATION_SCHEMA_VERSION = "polytrack-state-v2"
+VISION_OBSERVATION_SCHEMA_VERSION = "polytrack-rgb-cnn-v1"
+
+
+def observation_feature_names(sensor_count: int) -> List[str]:
+    names = [f"sensor_{index}" for index in range(max(int(sensor_count), 0))]
+    names.extend(
+        [
+            "speed",
+            "local_velocity_x",
+            "local_velocity_y",
+            "local_velocity_z",
+            "local_target_x",
+            "local_target_y",
+            "local_target_z",
+            "height_above_ground",
+            "checkpoint_distance",
+            "finish_distance",
+            "checkpoint_completion",
+            "lane_offset",
+            "lane_offset_abs",
+            "gate_alignment",
+            "started",
+            "finished",
+        ]
+    )
+    names.extend(f"wheel_{index}_contact" for index in range(4))
+    names.extend(f"wheel_{index}_skid" for index in range(4))
+    names.extend(["control_throttle", "control_right", "control_brake", "control_left"])
+    return names
+
+
 def clamp(value: float, minimum: float, maximum: float) -> float:
     return max(minimum, min(maximum, value))
 
@@ -103,7 +135,14 @@ def _trajectory_points(reference: Dict[str, Any] | None) -> List[Dict[str, float
     return normalized
 
 
-def trajectory_progress(state: Dict[str, object], reference: Dict[str, Any] | None) -> Dict[str, float] | None:
+def trajectory_progress(
+    state: Dict[str, object],
+    reference: Dict[str, Any] | None,
+    *,
+    segment_hint: int | None = None,
+    search_back: int = 8,
+    search_forward: int = 64,
+) -> Dict[str, float] | None:
     points = _trajectory_points(reference)
     if len(points) < 2:
         return None
@@ -112,35 +151,76 @@ def trajectory_progress(state: Dict[str, object], reference: Dict[str, Any] | No
     px = float(position.get("x", 0.0))
     py = float(position.get("y", 0.0))
     pz = float(position.get("z", 0.0))
+    forward = state.get("forward") if isinstance(state.get("forward"), dict) else None
+    if forward is None:
+        quaternion = state.get("quaternion") if isinstance(state.get("quaternion"), dict) else {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}
+        forward = _rotate_vector({"x": 0.0, "y": 0.0, "z": 1.0}, quaternion)
+    forward_length = math.sqrt(sum(float(forward.get(axis, 0.0)) ** 2 for axis in ("x", "y", "z")))
     best_distance_sq = float("inf")
+    best_alignment = -1.0
     best_progress = 0.0
+    best_segment_index = 0
 
-    for index in range(len(points) - 1):
+    start_index = 0
+    end_index = len(points) - 1
+    if segment_hint is not None:
+        start_index = max(int(segment_hint) - max(int(search_back), 0), 0)
+        end_index = min(int(segment_hint) + max(int(search_forward), 1) + 1, len(points) - 1)
+
+    for index in range(start_index, end_index):
         start = points[index]
         end = points[index + 1]
         dx = float(end["x"]) - float(start["x"])
         dy = float(end["y"]) - float(start["y"])
         dz = float(end["z"]) - float(start["z"])
-        horizontal_length_sq = dx * dx + dz * dz
-        if horizontal_length_sq <= 1e-6:
+        length_sq = dx * dx + dy * dy + dz * dz
+        if length_sq <= 1e-6:
             projected_x = float(start["x"])
             projected_y = float(start["y"])
             projected_z = float(start["z"])
             alpha = 0.0
         else:
-            alpha = clamp(((px - float(start["x"])) * dx + (pz - float(start["z"])) * dz) / horizontal_length_sq, 0.0, 1.0)
+            alpha = clamp(
+                (
+                    (px - float(start["x"])) * dx
+                    + (py - float(start["y"])) * dy
+                    + (pz - float(start["z"])) * dz
+                )
+                / length_sq,
+                0.0,
+                1.0,
+            )
             projected_x = float(start["x"]) + dx * alpha
             projected_y = float(start["y"]) + dy * alpha
             projected_z = float(start["z"]) + dz * alpha
         distance_sq = (
             (px - projected_x) * (px - projected_x)
             + (pz - projected_z) * (pz - projected_z)
-            + (py - projected_y) * (py - projected_y) * 0.1
+            + (py - projected_y) * (py - projected_y)
         )
         progress = float(start["progress"]) + (float(end["progress"]) - float(start["progress"])) * alpha
-        if distance_sq + 1e-6 < best_distance_sq or (abs(distance_sq - best_distance_sq) <= 1e-6 and progress > best_progress):
+        segment_length = math.sqrt(max(length_sq, 1e-9))
+        alignment = (
+            (
+                float(forward.get("x", 0.0)) * dx
+                + float(forward.get("y", 0.0)) * dy
+                + float(forward.get("z", 0.0)) * dz
+            )
+            / (forward_length * segment_length)
+            if forward_length > 1e-6
+            else 0.0
+        )
+        if (
+            distance_sq + 1e-6 < best_distance_sq
+            or (
+                abs(distance_sq - best_distance_sq) <= 1e-6
+                and (alignment > best_alignment + 1e-6 or (abs(alignment - best_alignment) <= 1e-6 and progress > best_progress))
+            )
+        ):
             best_distance_sq = distance_sq
+            best_alignment = alignment
             best_progress = progress
+            best_segment_index = index
 
     total_progress = max(float(points[-1]["progress"]), 1e-6)
     return {
@@ -148,6 +228,8 @@ def trajectory_progress(state: Dict[str, object], reference: Dict[str, Any] | No
         "distance": math.sqrt(max(best_distance_sq, 0.0)),
         "completion": clamp(best_progress / total_progress, 0.0, 1.5),
         "total": total_progress,
+        "segmentIndex": float(best_segment_index),
+        "alignment": best_alignment,
     }
 
 
@@ -241,11 +323,12 @@ def off_track_penalty(
     current_state: Dict[str, object],
     progress_mode: str = "checkpoint",
     trajectory_reference: Dict[str, Any] | None = None,
+    progress_gain_override: float | None = None,
 ) -> float:
     contacts = wheel_contact_count(current_state)
     height = float(current_state.get("heightAboveGround", 0.0))
     checkpoint_delta = _checkpoint_delta(previous_state, current_state)
-    distance_gain = (
+    distance_gain = progress_gain_override if progress_gain_override is not None else (
         _trajectory_gain(previous_state, current_state, trajectory_reference)
         if progress_mode == "trajectory"
         else _distance_gain(previous_state, current_state)
@@ -327,8 +410,12 @@ def flatten_state(state: Dict[str, object]) -> List[float]:
     sensors = state.get("sensors") if isinstance(state.get("sensors"), list) else []
     wheel_state = state.get("wheelState") if isinstance(state.get("wheelState"), list) else []
     sensor_features = [float(clamp(sensor.get("normalizedDistance", 1.0), 0.0, 1.0)) for sensor in sensors][::-1]
-    wheel_contacts = [1.0 if bool(wheel.get("inContact")) else 0.0 for wheel in wheel_state[:4]]
-    wheel_skid = [clamp(float(wheel.get("skidInfo", 0.0)), 0.0, 1.5) / 1.5 for wheel in wheel_state[:4]]
+    normalized_wheels = [wheel if isinstance(wheel, dict) else {} for wheel in wheel_state[:4]]
+    normalized_wheels.extend({} for _ in range(4 - len(normalized_wheels)))
+    wheel_contacts = [1.0 if bool(wheel.get("inContact")) else 0.0 for wheel in normalized_wheels]
+    wheel_skid = [clamp(float(wheel.get("skidInfo", 0.0)), 0.0, 1.5) / 1.5 for wheel in normalized_wheels]
+    controls = state.get("controls") if isinstance(state.get("controls"), dict) else {}
+    applied_controls = controls.get("applied") if isinstance(controls.get("applied"), dict) else {}
     distance_to_checkpoint = state.get("distanceToCurrentCheckpoint")
     distance_to_finish = state.get("distanceToFinish")
     checkpoint_distance = float(distance_to_checkpoint) if isinstance(distance_to_checkpoint, (int, float)) else 0.0
@@ -359,10 +446,20 @@ def flatten_state(state: Dict[str, object]) -> List[float]:
     )
     features.extend(wheel_contacts)
     features.extend(wheel_skid)
+    features.extend(
+        [
+            1.0 if bool(applied_controls.get("up")) else 0.0,
+            1.0 if bool(applied_controls.get("right")) else 0.0,
+            1.0 if bool(applied_controls.get("down")) else 0.0,
+            1.0 if bool(applied_controls.get("left")) else 0.0,
+        ]
+    )
     return features
 
 
 def flatten_speed_state(state: Dict[str, object]) -> List[float]:
+    """The only privileged input exposed by the optional vision hybrid mode."""
+
     return [clamp(float(state.get("speedKmh", 0.0)) / 300.0, -2.0, 2.0)]
 
 
@@ -372,9 +469,11 @@ def step_reward(
     apply_off_track_step_penalty: bool = True,
     progress_mode: str = "checkpoint",
     trajectory_reference: Dict[str, Any] | None = None,
+    progress_gain_override: float | None = None,
+    exploration_bonus: float = 0.0,
 ) -> float:
     checkpoint_delta = _checkpoint_delta(previous_state, current_state)
-    raw_progress_gain = (
+    raw_progress_gain = progress_gain_override if progress_gain_override is not None else (
         _trajectory_gain(previous_state, current_state, trajectory_reference)
         if progress_mode == "trajectory"
         else _distance_gain(previous_state, current_state)
@@ -383,9 +482,15 @@ def step_reward(
     progress_reward = distance_gain * 0.2
     checkpoint_reward = checkpoint_delta * 25.0
     off_track_step_penalty = (
-        off_track_penalty(previous_state, current_state, progress_mode=progress_mode, trajectory_reference=trajectory_reference)
+        off_track_penalty(
+            previous_state,
+            current_state,
+            progress_mode=progress_mode,
+            trajectory_reference=trajectory_reference,
+            progress_gain_override=progress_gain_override,
+        )
         if apply_off_track_step_penalty
         else 0.0
     )
     time_penalty = 0.01
-    return progress_reward + checkpoint_reward - off_track_step_penalty - time_penalty
+    return progress_reward + checkpoint_reward + max(float(exploration_bonus), 0.0) - off_track_step_penalty - time_penalty

@@ -22882,7 +22882,7 @@
 			}
 			update(e) {
 				var t, i, n, r;
-				let s = e * (Number.isFinite(this.vidvudsTrainingTimeScale) ? Math.max(this.vidvudsTrainingTimeScale, .25) : 1);
+				let s = e * (Number.isFinite(this.vidvudsTrainingTimeScale) ? Math.max(this.vidvudsTrainingTimeScale, 0) : 1);
 				s = Number.isFinite(s) && s > 0 ? Math.min(s, .25) : 0;
 				if (XM(this, zM, "f").enabled && !0 !== this.vidvudsTrainingSpectatorKeepsRunning && (s = 0), null === (t = XM(this, LM, "f")) || void 0 === t || t.update(s), null === (i = XM(this, NM, "f")) || void 0 === i || i.update(s), null != XM(this, LM, "f") && !XM(this, zM, "f").enabled) {
 					if (null != XM(this, LM, "f").controls) {
@@ -22946,7 +22946,7 @@
 				return null !== (t = null === (e = null == XM(this, LM, "f") ? void 0 : XM(this, LM, "f").controls) || void 0 === e ? void 0 : e.setManualFallbackEnabled) && void 0 !== t ? t.call(e, arguments[0]) : null
 			}
 			setTrainingTimeScale(e) {
-				return this.vidvudsTrainingTimeScale = Number.isFinite(e) ? Math.max(e, .25) : 1, this.vidvudsTrainingTimeScale
+				return this.vidvudsTrainingTimeScale = Number.isFinite(e) ? Math.max(e, 0) : 1, this.vidvudsTrainingTimeScale
 			}
 				setTrainingSpectatorEnabled(e) {
 					const t = !1 !== e,
@@ -23016,7 +23016,6 @@
 				}), nS(this, KM, e, "f"), nS(this, ZM, t, "f"), nS(this, JM, new Xs({
 					antialias: t.getSettingBoolean(jl.Antialiasing),
 					powerPreference: "high-performance",
-					preserveDrawingBuffer: !0,
 					canvas: e
 				}), "f"), rS(this, JM, "f").outputColorSpace = Y, rS(this, JM, "f").shadowMap.enabled = !0, nS(this, QM, new Ys, "f"), rS(this, QM, "f").fog = new qs(6793641, .001), rS(this, QM, "f").add(new gl(3891597, 11714755, 4.7)), nS(this, eS, new kl(16777215, 4.7), "f"), rS(this, eS, "f").position.set(rS(this, tS, "f").x, rS(this, tS, "f").y, rS(this, tS, "f").z), rS(this, eS, "f").castShadow = !0, rS(this, eS, "f").shadow.camera.top = 10, rS(this, eS, "f").shadow.camera.right = 10, rS(this, eS, "f").shadow.camera.bottom = -10, rS(this, eS, "f").shadow.camera.left = -10, rS(this, eS, "f").shadow.camera.near = 1, rS(this, eS, "f").shadow.camera.far = 50, rS(this, eS, "f").shadow.mapSize.width = 2048, rS(this, eS, "f").shadow.mapSize.height = 2048, rS(this, QM, "f").add(rS(this, eS, "f")), rS(this, QM, "f").add(rS(this, eS, "f").target)
 			}
@@ -23032,10 +23031,7 @@
 					const e = Math.min(i, rS(this, JM, "f").capabilities.maxTextureSize);
 					rS(this, eS, "f").shadow.mapSize.width == e && rS(this, eS, "f").shadow.mapSize.height == e || (rS(this, eS, "f").shadow.mapSize.setScalar(e), null === (t = rS(this, eS, "f").shadow.map) || void 0 === t || t.dispose(), rS(this, eS, "f").shadow.map = null)
 				}
-				null != e && (rS(this, eS, "f").position.set(e.x + rS(this, tS, "f").x, e.y + rS(this, tS, "f").y, e.z + rS(this, tS, "f").z), rS(this, eS, "f").target.position.copy(e)), rS(this, YM, "m", iS).call(this), rS(this, JM, "f").render(rS(this, QM, "f"), rS(this, $M, "f"));
-				try {
-					null != window.vidvudsAfterMainRender && window.vidvudsAfterMainRender(rS(this, KM, "f"))
-				} catch (e) {}
+				null != e && (rS(this, eS, "f").position.set(e.x + rS(this, tS, "f").x, e.y + rS(this, tS, "f").y, e.z + rS(this, tS, "f").z), rS(this, eS, "f").target.position.copy(e)), rS(this, YM, "m", iS).call(this), rS(this, JM, "f").render(rS(this, QM, "f"), rS(this, $M, "f")), "function" == typeof window.vidvudsAfterMainRender && window.vidvudsAfterMainRender(rS(this, KM, "f"))
 			}
 			getShadowDirection() {
 				return (new Ge).subVectors(rS(this, eS, "f").position, rS(this, eS, "f").target.position).normalize()
@@ -27792,7 +27788,13 @@
 					return this.getSensorConfig()
 				},
 				setTimeScale(e) {
-					return Number.isFinite(e) && (vidvudsTrainingConfig.timeScale = Math.max(.25, e)), null != S && "function" == typeof S.setTrainingTimeScale ? S.setTrainingTimeScale(vidvudsTrainingConfig.timeScale) : vidvudsTrainingConfig.timeScale
+					return Number.isFinite(e) && (vidvudsTrainingConfig.timeScale = Math.max(0, e)), null != S && "function" == typeof S.setTrainingTimeScale ? S.setTrainingTimeScale(vidvudsTrainingConfig.timeScale) : vidvudsTrainingConfig.timeScale
+				},
+				getHeadless() {
+					return !0 === window.vidvudsTrainingHeadless
+				},
+				setHeadless(e) {
+					return window.vidvudsTrainingHeadless = !0 === e, document.documentElement.classList.toggle("training-headless", window.vidvudsTrainingHeadless), window.vidvudsTrainingHeadless
 				},
 				getState() {
 					return null != S && "function" == typeof S.getTrainingState ? S.getTrainingState(vidvudsTrainingConfig) : {
@@ -27876,7 +27878,7 @@
 						}), !0), u.setAnimationLoop((function(e) {
 					const t = Math.max(e - T, 0) / 1e3;
 					try {
-						T = e, S.update(t), f.update(t, u.camera), p.update(), v.update(t)
+						T = e, S.update(t), !0 === window.vidvudsTrainingHeadless || (f.update(t, u.camera), p.update(), v.update(t))
 					} catch (i) {
 						try {
 							null != window.vidvudsTrainingDebugLog && window.vidvudsTrainingDebugLog("app_animation_error", {

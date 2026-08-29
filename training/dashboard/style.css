@@ -22,6 +22,7 @@ body {
 .controls-card,
 .chart-card,
 .workers-card,
+.map-card,
 .summary-card {
 	background-color: var(--surface-color);
 	border: 2px solid rgba(255, 255, 255, 0.08);
@@ -159,7 +160,8 @@ body {
 }
 
 .chart-card,
-.workers-card {
+.workers-card,
+.map-card {
 	padding: 18px;
 }
 
@@ -190,6 +192,95 @@ canvas {
 	background:
 		linear-gradient(180deg, rgba(25, 32, 66, 0.95) 0%, rgba(33, 43, 88, 0.95) 100%);
 	border: 2px solid rgba(255, 255, 255, 0.08);
+}
+
+.map-card {
+	background-color: var(--surface-secondary-color);
+}
+
+.map-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: end;
+	gap: 16px;
+	margin-bottom: 12px;
+}
+
+.map-title {
+	flex: 1;
+	margin: 0;
+}
+
+.map-title > div {
+	display: grid;
+	gap: 4px;
+}
+
+.map-controls {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: end;
+	gap: 8px;
+}
+
+.map-toggle {
+	padding: 8px 13px;
+	font-size: 18px;
+	min-width: 0;
+	opacity: 0.56;
+}
+
+.map-toggle.selected {
+	background-color: var(--button-hover-color);
+	opacity: 1;
+}
+
+#trackMap {
+	height: 520px;
+	background:
+		radial-gradient(circle at center, rgba(45, 60, 118, 0.3), transparent 52%),
+		linear-gradient(180deg, rgba(13, 17, 35, 0.98), rgba(9, 12, 25, 0.98));
+}
+
+.map-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px 22px;
+	padding-top: 12px;
+	color: rgba(255, 255, 255, 0.74);
+	font-size: 17px;
+}
+
+.map-legend span {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.legend-swatch {
+	display: inline-block;
+	width: 22px;
+	height: 5px;
+	background: #fff;
+}
+
+.legend-swatch.heat {
+	height: 12px;
+	background: linear-gradient(90deg, #258bd1, #ffd75a);
+}
+
+.legend-swatch.best-line {
+	background: #ffdf7d;
+}
+
+.legend-swatch.live-line {
+	background: #7ebdff;
+}
+
+.legend-swatch.gate {
+	height: 12px;
+	border: 2px solid rgba(225, 235, 255, 0.7);
+	background: transparent;
 }
 
 .workers-card {
@@ -269,9 +360,18 @@ canvas {
 	}
 
 	.hero,
-	.controls-card {
+	.controls-card,
+	.map-head {
 		flex-direction: column;
 		align-items: start;
+	}
+
+	.map-controls {
+		justify-content: start;
+	}
+
+	#trackMap {
+		height: 400px;
 	}
 
 	.hero-status {

@@ -2,7 +2,12 @@ const dashboardState = {
 	status: null,
 	connection: "connecting",
 	focus: "all",
-	dashboardUrl: null
+	dashboardUrl: null,
+	layers: {
+		heat: true,
+		best: true,
+		live: true
+	}
 };
 
 const summaryGrid = document.getElementById("summaryGrid");
@@ -19,11 +24,31 @@ const lapChartTitle = document.getElementById("lapChartTitle");
 const lapChartNote = document.getElementById("lapChartNote");
 const lossChart = document.getElementById("lossChart");
 const entropyChart = document.getElementById("entropyChart");
+const trackMap = document.getElementById("trackMap");
+const mapStatus = document.getElementById("mapStatus");
+const toggleHeatButton = document.getElementById("toggleHeat");
+const toggleBestButton = document.getElementById("toggleBest");
+const toggleLiveButton = document.getElementById("toggleLive");
+
+function formatProgressSource(source) {
+	return {
+		"checkpoint-exploration": "Exploring 3D",
+		"learned-checkpoint-leg": "Learned leg",
+		"learned-3d-route": "Learned full route",
+		"configured-3d-route": "Saved route"
+	}[source] || "Exploring 3D";
+}
 
 const summaryFields = [
 	["Track", status => status.trackName || "Track"],
+	["Observation", status => {
+		if ("vision" === status.observationMode || "hybrid" === status.observationMode) {
+			const mode = "hybrid" === status.observationMode ? "Vision + speed" : "Vision only";
+			return `${mode} · ${status.visionWidth || "?"}×${status.visionHeight || "?"}×${status.visionMemoryFrames || 1}`;
+		}
+		return "Inputs only";
+	}],
 	["Workers", status => `${status.connectedWorkers}/${status.targetWorkers}`],
-	["Policy", status => `${status.policyHead || "mlp"} | ${status.visionBackend || "state"}`],
 	["Laps", status => `${status.finishedRuns || 0}`],
 	["Best Lap", status => Number.isFinite(status.bestLapTime) ? `${Number(status.bestLapTime).toFixed(2)} s` : "-"],
 	["Best CP", status => {
@@ -34,8 +59,12 @@ const summaryFields = [
 	["Steps/s", status => Number(status.stepsPerSecond || 0).toFixed(1)],
 	["Rollout", status => `${status.rolloutFill}/${status.rolloutTarget}`],
 	["Updates", status => `${status.updates}`],
+	["Policy", status => `v${Number(status.policyVersion || 0)}`],
+	["Route Guide", status => formatProgressSource(status.progressSource)],
 	["Best Return", status => Number(status.bestEpisodeReturn || 0).toFixed(2)],
 	["Mean Return", status => Number(status.meanEpisodeReturn || 0).toFixed(2)],
+	["Eval Return", status => Number.isFinite(status.evaluationMeanReturn) ? Number(status.evaluationMeanReturn).toFixed(2) : "-"],
+	["Approx KL", status => Number(status.approxKl || 0).toFixed(4)],
 	["Time Scale", status => `${Number(status.timeScale || 1).toFixed(2)}x`]
 ];
 
@@ -174,8 +203,8 @@ function renderWorkers(status) {
 
 		[
 			["Action", worker.action],
-			["Current CP", `${worker.checkpointIndex}/${worker.totalCheckpoints}`],
-			["Best CP", `${Math.max(Number(status.bestCheckpoint || 0), 0)}/${Math.max(Number(status.totalCheckpoints || worker.totalCheckpoints || 0), 0)}`],
+			["Checkpoint", `${worker.checkpointIndex}/${worker.totalCheckpoints}`],
+			["Route Guide", formatProgressSource(worker.progressSource)],
 			["Episode Return", Number(worker.episodeReturn || 0).toFixed(2)],
 			["Best Return", Number(worker.bestReturn || 0).toFixed(2)],
 			["Run Time", `${Number(worker.timeSeconds || 0).toFixed(1)} s`],
@@ -236,11 +265,173 @@ function renderCharts(status) {
 	]);
 }
 
+function detectorCenter(detector) {
+	return detector && "object" === typeof detector && detector.center && "object" === typeof detector.center ? detector.center : null;
+}
+
+function drawTrackMap(status) {
+	const width = Math.max(trackMap.clientWidth, 1);
+	const height = Math.max(trackMap.clientHeight, 1);
+	const pixelRatio = window.devicePixelRatio || 1;
+	trackMap.width = Math.floor(width * pixelRatio);
+	trackMap.height = Math.floor(height * pixelRatio);
+	const context = trackMap.getContext("2d");
+	context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+	context.clearRect(0, 0, width, height);
+
+	const spatial = status.spatial && "object" === typeof status.spatial ? status.spatial : null;
+	const bounds = spatial && spatial.bounds;
+	if (!bounds || ![bounds.minX, bounds.maxX, bounds.minZ, bounds.maxZ].every(Number.isFinite)) {
+		mapStatus.textContent = "Waiting for trajectory data";
+		context.fillStyle = "rgba(243, 247, 251, 0.56)";
+		context.font = '18px "Avenir Next", sans-serif';
+		context.fillText("The map appears after the first worker state arrives", 24, height / 2);
+		return;
+	}
+
+	const padding = 28;
+	const spanX = Math.max(bounds.maxX - bounds.minX, 1);
+	const spanZ = Math.max(bounds.maxZ - bounds.minZ, 1);
+	const scale = Math.min((width - 2 * padding) / spanX, (height - 2 * padding) / spanZ);
+	const contentWidth = spanX * scale;
+	const contentHeight = spanZ * scale;
+	const offsetX = (width - contentWidth) / 2;
+	const offsetY = (height - contentHeight) / 2;
+	const project = point => ({
+		x: offsetX + (Number(point.x) - bounds.minX) * scale,
+		y: offsetY + (bounds.maxZ - Number(point.z)) * scale
+	});
+
+	context.fillStyle = "rgba(11, 15, 31, 0.72)";
+	context.fillRect(offsetX, offsetY, contentWidth, contentHeight);
+	context.strokeStyle = "rgba(255, 255, 255, 0.07)";
+	context.lineWidth = 1;
+	for (let index = 1; index < 8; index += 1) {
+		const x = offsetX + contentWidth * index / 8;
+		const y = offsetY + contentHeight * index / 8;
+		context.beginPath();
+		context.moveTo(x, offsetY);
+		context.lineTo(x, offsetY + contentHeight);
+		context.stroke();
+		context.beginPath();
+		context.moveTo(offsetX, y);
+		context.lineTo(offsetX + contentWidth, y);
+		context.stroke();
+	}
+
+	const heatmap = spatial.heatmap || {};
+	const heatSize = Number(heatmap.size) || 0;
+	const heatCells = Array.isArray(heatmap.cells) ? heatmap.cells : [];
+	const heatMax = Math.max(Number(heatmap.max) || 0, 1);
+	if (dashboardState.layers.heat && heatSize > 0 && heatCells.length >= heatSize * heatSize) {
+		const cellWidth = contentWidth / heatSize;
+		const cellHeight = contentHeight / heatSize;
+		for (let row = 0; row < heatSize; row += 1) {
+			for (let column = 0; column < heatSize; column += 1) {
+				const count = Number(heatCells[row * heatSize + column]) || 0;
+				if (count <= 0) continue;
+				const intensity = Math.log1p(count) / Math.log1p(heatMax);
+				const hue = 205 - 155 * intensity;
+				context.fillStyle = `hsla(${hue}, 96%, ${48 + 14 * intensity}%, ${0.1 + 0.62 * intensity})`;
+				context.fillRect(
+					offsetX + column * cellWidth,
+					offsetY + contentHeight - (row + 1) * cellHeight,
+					cellWidth + 0.6,
+					cellHeight + 0.6
+				);
+			}
+		}
+	}
+
+	const drawLine = (points, color, lineWidth, alpha = 1) => {
+		if (!Array.isArray(points) || points.length < 2) return;
+		context.save();
+		context.globalAlpha = alpha;
+		context.strokeStyle = color;
+		context.lineWidth = lineWidth;
+		context.lineJoin = "round";
+		context.lineCap = "round";
+		context.beginPath();
+		points.forEach((point, index) => {
+			const projected = project(point);
+			0 === index ? context.moveTo(projected.x, projected.y) : context.lineTo(projected.x, projected.y);
+		});
+		context.stroke();
+		context.restore();
+	};
+
+	const bestLines = Array.isArray(spatial.bestLines) ? spatial.bestLines : [];
+	const routeGuidance = Array.isArray(spatial.routeGuidance) ? spatial.routeGuidance : [];
+	if (dashboardState.layers.best) {
+		context.setLineDash([10, 6]);
+		routeGuidance.forEach(reference => drawLine(reference.points, "#8ce0b6", 3, 0.86));
+		context.setLineDash([]);
+	}
+	if (dashboardState.layers.best) {
+		[...bestLines].reverse().forEach((line, reverseIndex) => {
+			const rank = bestLines.length - reverseIndex - 1;
+			drawLine(line.points, 0 === rank ? "#ffdf7d" : "#ff9f68", 0 === rank ? 4.5 : 2.2, 0 === rank ? 0.96 : 0.38);
+		});
+	}
+
+	const liveLines = Array.isArray(spatial.liveTrajectories) ? spatial.liveTrajectories : [];
+	if (dashboardState.layers.live) {
+		liveLines.forEach(line => {
+			if ("best" === dashboardState.focus && status.bestWorkerId && line.workerId !== status.bestWorkerId) return;
+			drawLine(line.points, line.isBest ? "#f8f4dc" : "#7ebdff", line.isBest ? 3.6 : 2, line.isBest ? 1 : 0.62);
+		});
+	}
+
+	const track = spatial.track && "object" === typeof spatial.track ? spatial.track : {};
+	const checkpointGroups = Array.isArray(track.checkpoints) ? track.checkpoints : [];
+	const finishDetectors = Array.isArray(track.finishDetectors) ? track.finishDetectors : [];
+	const detectors = checkpointGroups.flatMap(group => Array.isArray(group) ? group : [group]).concat(finishDetectors);
+	const routePoints = [];
+	track.start && track.start.position && routePoints.push(track.start.position);
+	checkpointGroups
+		.flatMap(group => Array.isArray(group) ? group : [group])
+		.filter(detector => detectorCenter(detector))
+		.sort((left, right) => Number(left.checkpointOrder || 0) - Number(right.checkpointOrder || 0))
+		.forEach(detector => routePoints.push(detector.center));
+	finishDetectors.forEach(detector => detectorCenter(detector) && routePoints.push(detector.center));
+	context.setLineDash([7, 7]);
+	drawLine(routePoints, "rgba(226, 235, 255, 0.42)", 1.5, 1);
+	context.setLineDash([]);
+	detectors.forEach((detector, index) => {
+		const center = detectorCenter(detector);
+		if (!center) return;
+		const point = project(center);
+		const sizeX = Math.max(Math.abs(Number(detector.size && detector.size.x) || 0) * scale, 3);
+		const sizeZ = Math.max(Math.abs(Number(detector.size && detector.size.z) || 0) * scale, 3);
+		context.save();
+		context.translate(point.x, point.y);
+		context.rotate(-(Number(detector.rotation) || 0));
+		context.strokeStyle = index >= detectors.length - finishDetectors.length ? "#7ef0a4" : "rgba(225, 235, 255, 0.56)";
+		context.lineWidth = 1.5;
+		context.strokeRect(-sizeX / 2, -sizeZ / 2, sizeX, sizeZ);
+		context.restore();
+	});
+
+	const startPosition = track.start && track.start.position;
+	if (startPosition && Number.isFinite(Number(startPosition.x)) && Number.isFinite(Number(startPosition.z))) {
+		const point = project(startPosition);
+		context.fillStyle = "#7ef0a4";
+		context.beginPath();
+		context.arc(point.x, point.y, 5, 0, Math.PI * 2);
+		context.fill();
+	}
+
+	const visits = Array.isArray(heatCells) ? heatCells.reduce((sum, value) => sum + (Number(value) || 0), 0) : 0;
+	mapStatus.textContent = `${visits.toLocaleString()} sampled positions · ${bestLines.length} ranked lines · ${routeGuidance.length} route guides · ${liveLines.length} live`;
+}
+
 function render() {
 	const status = dashboardState.status;
 	if (!status) return;
-	dashboardTarget.textContent = `${status.trackName || "Track"} | ${status.actionSpace || "bucket9"} | ${Number(status.timeScale || 1).toFixed(2)}x`;
+	const observation = "hybrid" === status.observationMode ? "vision + speed" : "vision" === status.observationMode ? "vision" : "inputs";
+	dashboardTarget.textContent = `${status.trackName || "Track"} | ${observation} | ${status.actionSpace || "bucket9"} | ${Number(status.timeScale || 1).toFixed(2)}x`;
 	renderSummary(status);
+	drawTrackMap(status);
 	renderCharts(status);
 	renderWorkers(status);
 }
@@ -299,6 +490,16 @@ function setFocus(focus) {
 
 focusAllButton.addEventListener("click", () => setFocus("all"));
 focusBestButton.addEventListener("click", () => setFocus("best"));
+function bindLayerToggle(button, layer) {
+	button.addEventListener("click", () => {
+		dashboardState.layers[layer] = !dashboardState.layers[layer];
+		button.classList.toggle("selected", dashboardState.layers[layer]);
+		render();
+	});
+}
+bindLayerToggle(toggleHeatButton, "heat");
+bindLayerToggle(toggleBestButton, "best");
+bindLayerToggle(toggleLiveButton, "live");
 window.addEventListener("resize", render);
 
 setFocus(getInitialFocus());
